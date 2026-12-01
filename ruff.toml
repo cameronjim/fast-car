@@ -8,6 +8,13 @@
 # Each Python package still gets its own pyproject.toml with its own
 # dependencies per claude-docs/02-repo-layout.md; ruff picks up this root
 # config for all of them unless a package later opts to override it.
+# Single source for the ruff version. CI's Lint job installs exactly this version (it reads
+# this line), and a local ruff of any other version refuses to run against this config, so
+# a new ruff release cannot turn main red on its own (ruff 0.17 added RUF059/ISC004 and did
+# exactly that on 2026-11-26, PR 271). Bump it deliberately: change this line, run
+# .github/scripts/lint_python.sh with the new version, fix, merge.
+required-version = "==0.16.4"
+
 line-length = 100
 target-version = "py310"
 

@@ -369,9 +369,7 @@ def test_driving_reference_event_names_the_reference_and_status_has_the_gate(mak
     assert h.connected()
     _one_lap(h)
     assert h.events[0]["reference"] == "standing"
-    assert h.spin_until(
-        lambda: h.statuses and h.statuses[-1].get("driving_reference") is True
-    )
+    assert h.spin_until(lambda: h.statuses and h.statuses[-1].get("driving_reference") is True)
     assert h.statuses[-1]["lap_gate_m"] == pytest.approx(0.8 * h.events[0]["distance_m"], abs=0.01)
 
 

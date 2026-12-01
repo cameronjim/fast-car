@@ -131,7 +131,16 @@ def test_argument_defaults() -> None:
     assert declared["dynamics_mlp_float32"].choices == ["true", "false"]
     assert declared["backend"].choices == ["net", "geometric"]
     assert declared["lap_mode"].choices == ["v0", "v1", "observe"]
-    assert declared["dv1_variant"].choices == ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6"]
+    assert declared["dv1_variant"].choices == [
+        "registered",
+        "K1",
+        "K2",
+        "K3",
+        "K3s",
+        "K4",
+        "K5",
+        "K6",
+    ]
     assert declared["lap_source"].choices == ["start_scan", "map_pose", "camera", "truth"]
 
 
@@ -1259,7 +1268,7 @@ def test_k3s_is_k3_with_the_gate_weight_ttc_zones_and_the_bound_hold_only() -> N
 
 def test_k4_is_k3s_lap_parts_with_the_gate_barrier_instead_of_the_heavier_gate_cost() -> None:
     m = _module()
-    k3_lap, k3_planner = m.DV1_VARIANTS["K3"]
+    _k3_lap, k3_planner = m.DV1_VARIANTS["K3"]
     k3s_lap, _ = m.DV1_VARIANTS["K3s"]
     lap, planner = m.DV1_VARIANTS["K4"]
     assert lap == k3s_lap

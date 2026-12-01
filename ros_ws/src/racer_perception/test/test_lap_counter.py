@@ -718,9 +718,7 @@ class SigDrive:
     """1 m/s, a frame every 0.1 s (0.1 m), odometry before each frame."""
 
     def __init__(self, **kw):
-        cfg = LapConfig(
-            min_lap_time_s=1.0, min_lap_distance_m=1.0, start_speed_mps=0.3, **kw
-        )
+        cfg = LapConfig(min_lap_time_s=1.0, min_lap_distance_m=1.0, start_speed_mps=0.3, **kw)
         self.c = LapCounter(cfg)
         self.t = 0.0
         self.x = 0.0

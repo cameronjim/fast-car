@@ -8,8 +8,9 @@ in front of its own command line, so an argument given there still wins, as on t
 Two launch arguments have no sim counterpart and are mapped:
   lap_source camera   -> the simulator's lap oracle (`--lap-source truth`, brief 51), which also
                          speaks the camera's freshness keys; it needs `--sim-time`, added here
-  lap_counter, lap_rate_hz -> the camera counter's own settings; there is no camera in sim, the
-                         oracle stands in for it, so they are recorded but not applied
+  lap_counter, lap_rate_hz, driving_reference -> the camera counter's own settings; there is no
+                         camera in sim, the oracle stands in for it, so they are recorded but
+                         not applied
 A key this module does not know raises, so a profile change cannot pass the harness silently.
 
 `ProfileStats` (ROS free) collects, per run: planner solve time and sample count (the sample
@@ -29,7 +30,7 @@ from pathlib import Path
 #: The bundle directory the launch profiles name on the car (inside the stack container).
 CAR_MODELS_DIR = "/workspace/data/pnp/models"
 #: Profile keys that are the camera lap counter's own settings: no sim counterpart.
-NOT_APPLIED_IN_SIM = ("lap_counter", "lap_rate_hz")
+NOT_APPLIED_IN_SIM = ("lap_counter", "lap_rate_hz", "driving_reference")
 #: A frame with fewer valid stations than this gives the planner no usable track (it needs 2).
 V_USABLE_MIN = 2
 

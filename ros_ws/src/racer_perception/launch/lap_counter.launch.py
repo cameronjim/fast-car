@@ -47,12 +47,20 @@ ARGUMENTS = {
     "driving_reference": (
         "false",
         (
-            "S4: the peak frame of lap 1 becomes a second reference and the distance gate scales "
-            "with the lap length. Off by default: the registered counter."
+            "S4/P5: the peak frame of lap 1 becomes a second reference and, from lap 2, the best "
+            "peak in a window around the expected line counts (else a missed lap placed by "
+            "odometry). Off by default: the registered counter."
         ),
         bool,
     ),
-    "lap_gate_ratio": ("0.85", "With driving_reference: gate = this times the lap length.", float),
+    "lap_gate_ratio": ("0.85", "With driving_reference: window opens at this x lap length.", float),
+    "window_close_ratio": (
+        "1.25",
+        "With driving_reference: the window closes at this times the lap length (P5).",
+        float,
+    ),
+    "window_floor": ("0.7", "With driving_reference: lowest window peak that counts (P5).", float),
+    "peak_fall": ("0.15", "With driving_reference: fall after a window peak (P5).", float),
 }
 
 

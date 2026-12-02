@@ -15,7 +15,9 @@ Subscribes
 Publishes
   /lap/event   std_msgs/String  JSON, one per counted lap: lap, lap_time_s, best_lap_s,
                                 peak_similarity, crossing_time_s, distance_m, heading_turns,
-                                reference (standing or driving: which reference scored, S4)
+                                reference (standing or driving: which reference scored, S4),
+                                anchor (camera, or odometry for a missed crossing: PLAN_PNP P5,
+                                with driving_reference only)
   /lap/similarity geometry_msgs/PointStamped  one per processed frame once a reference exists:
                                 header.stamp this node's clock (the clock of the lap times),
                                 point.x the cosine similarity, point.y and z 0. (S1, 2026-11-22.)
@@ -30,6 +32,8 @@ Publishes
                                 only with processed images), frame_age_s, frames_since_reset,
                                 reset_id, odom_age_s, odom_fresh. The status repeats on a timer
                                 whether or not images arrive: these keys tell a dead camera apart.
+                                With driving_reference also lap_gate_m, window_close_m,
+                                window_open, missed_streak and missed_laps (P5).
 Serves
   /lap_counter/reset  std_srvs/Trigger  forget the reference and the count; the next frame
                       becomes the new reference (call it with the car at the start line).
@@ -181,8 +185,26 @@ class LapCounterNode(Node):
         declare(
             "lap_gate_ratio",
             _DEFAULTS.lap_gate_ratio,
-            "With driving_reference: from lap 2 the distance gate is this times the lap length.",
+            "With driving_reference: from lap 2 the window opens at this times the lap length.",
             floating_point_range=[FloatingPointRange(from_value=0.05, to_value=1.0, step=0.0)],
+        )
+        declare(
+            "window_close_ratio",
+            _DEFAULTS.window_close_ratio,
+            "With driving_reference: the window closes at this times the lap length (P5).",
+            floating_point_range=[FloatingPointRange(from_value=1.0, to_value=2.0, step=0.0)],
+        )
+        declare(
+            "window_floor",
+            _DEFAULTS.window_floor,
+            "With driving_reference: a window peak below this is not a crossing (P5).",
+            floating_point_range=unit,
+        )
+        declare(
+            "peak_fall",
+            _DEFAULTS.peak_fall,
+            "With driving_reference: a window peak must be followed by a fall this large (P5).",
+            floating_point_range=unit,
         )
 
         def get(name):
@@ -202,6 +224,9 @@ class LapCounterNode(Node):
             frame_stale_s=float(get("frame_stale_s")),
             driving_reference=bool(get("driving_reference")),
             lap_gate_ratio=float(get("lap_gate_ratio")),
+            window_close_ratio=float(get("window_close_ratio")),
+            window_floor=float(get("window_floor")),
+            peak_fall=float(get("peak_fall")),
         )
         cfg.validate()  # bad thresholds are a hard refusal, not a warning
         self._reduction = int(get("decode_reduction"))
@@ -279,6 +304,13 @@ class LapCounterNode(Node):
         self._publish_frame_record(msg, now)
         if event is not None:
             self._event_pub.publish(String(data=_json(event.to_dict())))
+            if event.missed:
+                self.get_logger().warn(
+                    f"lap {event.lap}: no crossing in the window (best similarity "
+                    f"{event.peak_similarity:.3f}), placed by odometry at {event.distance_m:.2f} m; "
+                    f"{self._counter.missed_streak} missed in a row"
+                )
+                return
             self.get_logger().info(
                 f"lap {event.lap}: {event.lap_time_s:.2f} s (best {event.best_lap_s:.2f} s), "
                 f"similarity {event.peak_similarity:.3f}"

@@ -89,6 +89,14 @@ describe("monitorStrip", () => {
     const s = item({ ...SNAP, safety: { engages: { ttc: 2, watchdog: 1 }, last: null } }, "Safety");
     expect(s).toEqual({ label: "Safety", value: "ttc 2, watchdog 1", level: "amber" });
   });
+  it("shows the counter's missed crossings amber, two in a row red (PLAN_PNP P5)", () => {
+    const one = { ...SNAP, counter: { ...SNAP.counter, missed_laps: 1, missed_streak: 1 } };
+    expect(item(one, "Counter")).toEqual({ label: "Counter", value: "2 laps, sim 0.94, missed 1", level: "amber" });
+    const two = { ...SNAP, counter: { ...SNAP.counter, missed_laps: 2, missed_streak: 2 } };
+    expect(item(two, "Counter")).toEqual({ label: "Counter", value: "2 laps, sim 0.94, missed 2 (2 in a row)", level: "red" });
+    const none = { ...SNAP, counter: { ...SNAP.counter, missed_laps: 0, missed_streak: 0 } };
+    expect(item(none, "Counter")).toEqual({ label: "Counter", value: "2 laps, sim 0.94", level: "ok" });
+  });
   it("greys out a layer the monitor calls stale", () => {
     const snap = { ...SNAP, stale: ["perception"] };
     expect(item(snap, "Perception").level).toBe("off");

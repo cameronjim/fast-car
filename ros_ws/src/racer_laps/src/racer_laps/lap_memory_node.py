@@ -52,6 +52,7 @@ from racer_laps.engine import LAP_MODES, LAP_SOURCES, LapConfig, LapMemory, LapR
 from racer_laps.external_gate import (
     EXTERNAL_SOURCES,
     ExternalConfig,
+    parse_event_anchor,
     parse_event_json,
     parse_status_camera,
     parse_status_json,
@@ -760,7 +761,9 @@ class LapMemoryNode(Node):
             self.get_logger().warn("a lap source event did not parse or lacks a field: dropped")
             return
         lap_no, t_cross = parsed
-        result = self._mem.on_lap_source_event(self._now_s(), lap_no, t_cross)
+        result = self._mem.on_lap_source_event(
+            self._now_s(), lap_no, t_cross, parse_event_anchor(msg.data)
+        )
         if result is not None:
             self._on_lap(result)
 

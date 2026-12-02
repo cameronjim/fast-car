@@ -157,6 +157,36 @@ def test_a_camera_only_doubtful_lap_with_a_clean_drive_holds_the_cap_and_the_str
     assert nxt.next_cap_mps == pytest.approx(0.9)
 
 
+def test_an_odometry_anchored_lap_is_doubtful_and_holds_the_cap() -> None:
+    """PLAN_PNP P5: the counter saw no crossing in its window and placed the lap by odometry
+    (`anchor: odometry`). The length fits, the number is in sequence, the drive is clean: it is
+    doubtful by `anchor` alone, not stored, and the lap memory holds (a camera fact)."""
+    rig = EngineRig()
+    rig.laps(3)  # caps 0.5 -> 0.6 -> 0.7 -> 0.8
+    stored_before = rig.mem.station_set.n_laps
+    bad = rig.event(4 * LAP_M, 4, anchor="odometry")
+    assert bad is not None
+    assert rig.mem.gate.doubtful[-1]["reasons"] == ["anchor"]  # type: ignore[union-attr]
+    assert bad.missed_gate and not bad.clean and not bad.stored
+    assert rig.mem.station_set.n_laps == stored_before
+    assert bad.next_cap_mps == pytest.approx(0.8)  # held, no step down
+    assert rig.mem.gate.l_ref_m == pytest.approx(LAP_M, abs=0.01)  # type: ignore[union-attr]
+    nxt = rig.event(5 * LAP_M, 5, anchor="camera")  # a camera lap: confirmed, clean, rises
+    assert nxt is not None and nxt.clean and not nxt.missed_gate
+    assert nxt.next_cap_mps == pytest.approx(0.9)
+
+
+def test_the_anchor_of_a_camera_lap_or_none_changes_nothing() -> None:
+    caps = []
+    for anchor in (None, "camera", "something else"):
+        rig = EngineRig()
+        rig.laps(2)
+        r = rig.event(3 * LAP_M, 3, anchor=anchor)
+        assert r is not None and r.clean and not r.missed_gate, anchor
+        caps.append(r.next_cap_mps)
+    assert caps == pytest.approx([0.8, 0.8, 0.8])
+
+
 def test_a_held_lap_does_not_count_as_a_clean_lap_toward_a_rise() -> None:
     rig = EngineRig()
     rig.laps(2)  # cap 0.7

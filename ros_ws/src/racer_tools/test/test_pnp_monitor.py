@@ -230,3 +230,34 @@ def test_p3_timing_fields_slowing_and_the_confidence_binding() -> None:
     m.on_timing(NS(speed_limiter=1, final_sequence=0), 10.1)
     line = Monitor.line(m.snapshot(10.1))
     assert "(slowing)" not in line and "conf 0.80 |" in line
+
+
+def _counter(m: Monitor, t: float, **extra) -> None:
+    m.on_counter_status(json.dumps({"state": "running", "laps": 8, "similarity": 0.3, **extra}), t)
+
+
+def test_two_missed_crossings_in_a_row_are_a_warning() -> None:
+    # PLAN_PNP P5: the counter's missed_streak (laps placed by odometry, no crossing in the window)
+    m = Monitor()
+    everything(m, 10.0)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == [] and s["counter"]["missed_streak"] is None
+    assert "WARN" not in Monitor.line(s)
+    _counter(m, 10.0, missed_streak=1, missed_laps=1)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == [] and s["counter"]["missed_laps"] == 1
+    assert "counter 8 missed 1 sim 0.30" in Monitor.line(s)
+    _counter(m, 10.0, missed_streak=2, missed_laps=2)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == ["counter_missed_2"]
+    assert Monitor.line(s).endswith("| WARN counter_missed_2")
+    json.loads(Monitor.to_json(s))
+    _counter(m, 10.0, missed_streak=0, missed_laps=2)  # a camera lap ends the streak
+    assert m.snapshot(10.0)["warnings"] == []
+
+
+def test_a_malformed_streak_is_no_warning() -> None:
+    m = Monitor()
+    for bad in ("2", True, None, 1.5):
+        _counter(m, 10.0, missed_streak=bad)
+        assert m.snapshot(10.0)["warnings"] == [], bad

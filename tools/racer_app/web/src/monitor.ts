@@ -92,7 +92,16 @@ export function monitorStrip(m: PnpMonitor): StripItem[] {
   if (lapParts.length) lapParts.push(`resets ${resets}`, `missed ${missed}`);
 
   const c = m.counter;
-  const counterText = num(c.laps) === null ? "-" : `${String(c.laps)} laps, sim ${f(c.similarity)}`;
+  // PLAN_PNP P5: laps the counter placed by odometry (no crossing in its window); two in a row warn
+  const counterMissed = num(c.missed_laps) ?? 0;
+  const counterStreak = num(c.missed_streak) ?? 0;
+  const counterText =
+    num(c.laps) === null
+      ? "-"
+      : `${String(c.laps)} laps, sim ${f(c.similarity)}` +
+        (counterMissed > 0 ? `, missed ${counterMissed}` : "") +
+        (counterStreak >= 2 ? ` (${counterStreak} in a row)` : "");
+  const counterLevel: StripLevel = counterStreak >= 2 ? "red" : counterMissed > 0 ? "amber" : "ok";
 
   const pe = m.perception;
   const peText = str(pe.backend) === null ? "-" : `${String(pe.backend)} ${f(pe.latency_ms_p50, 1)} ms`;
@@ -114,7 +123,7 @@ export function monitorStrip(m: PnpMonitor): StripItem[] {
     { label: "Track", value: `conf ${f(p.track_conf)}, age ${f(p.track_age_s)} s`, level: lvl("planner") },
     { label: "Perception", value: peText, level: lvl("perception") },
     { label: "Laps", value: lapParts.length ? lapParts.join(", ") : "-", level: lvl("laps", resets > 0 || missed > 0 ? "amber" : "ok") },
-    { label: "Counter", value: counterText, level: lvl("counter") },
+    { label: "Counter", value: counterText, level: lvl("counter", counterLevel) },
     { label: "Safety", value: safetyText, level: engageTotal > 0 ? "amber" : "ok" },
     { label: "Stale", value: m.stale.length ? m.stale.join(", ") : "none", level: m.stale.length ? "amber" : "ok" },
   ];

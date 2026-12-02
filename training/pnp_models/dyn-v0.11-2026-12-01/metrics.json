@@ -1,0 +1,7 @@
+{
+  "rule": "INSUFFICIENT",
+  "P1_ratio_vs_v07p_H3": 0.7468391893149373,
+  "Y1_ratio_vs_v07p_H3": 0.943394203000676,
+  "C1_ratio_vs_v07p_H3": 0.7548971862242929,
+  "solve_ratio_vs_v07p_fast_f32": 0.6263498920086392
+}

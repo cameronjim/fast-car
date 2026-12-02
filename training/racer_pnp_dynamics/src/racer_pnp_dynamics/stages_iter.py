@@ -184,9 +184,7 @@ class IterContext:  # pragma: no cover - real data
             self.s3_parts = load_s3_parts(self.root)
             fit2 = iter2_roles.fit_parts(self.parts, self.s3_parts)
             w2 = stages_proto.bag_segments(proto_args, fit2, ("train", "val", "dev"), self.vehicle)
-            self.train = [
-                replace(s, split=iter2_roles.fit_split(s.run.name, s.split)) for s in w2
-            ]
+            self.train = [replace(s, split=iter2_roles.fit_split(s.run.name, s.split)) for s in w2]
             iter2_roles.check_fit_segments(
                 [s.name for s in self.train], [s.split for s in self.train]
             )

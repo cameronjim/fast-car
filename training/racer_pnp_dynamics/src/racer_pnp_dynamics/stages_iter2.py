@@ -363,7 +363,11 @@ def h3_eval_cmd(args) -> int:  # pragma: no cover - real data
         "rule_sha256": rule.sha256,
         "outcome": outcome,
         "items": [i.__dict__ for i in items],
-        "shipping": {"config": ship, "seed": fit["shipping_seed"], "hidden": fit["shipping_hidden"]},
+        "shipping": {
+            "config": ship,
+            "seed": fit["shipping_seed"],
+            "hidden": fit["shipping_hidden"],
+        },
         "windows": len(es),
         "direction_windows": {d: int(np.sum(es.direction == d)) for d in dirs},
         "strata": dict(strata.counts),
@@ -421,8 +425,11 @@ def render_report(out: dict, fit: dict) -> str:
         lines.append(f"| {i['name']} | {i['value']:.4f} | {i['limit']:g} | {i['passed']} |")
     lines += [
         "",
-        "All models at 1.0 s (macro over strata); ratios to dyn-v0.7p. Frontier rows are reported "
-        "only (one pass, chosen on validation; a pick among them after this table is post hoc).",
+        (
+            "All models at 1.0 s (macro over strata); ratios to dyn-v0.7p. Frontier rows are "
+            "reported only (one pass, chosen on validation; a pick among them after this table "
+            "is post hoc)."
+        ),
         "",
         "| model | P1 m | P1 ratio | Y1 rad | Y1 ratio | C1 m | C1 ratio | S1 ratio | solve ratio | P1 boot | Y1 boot |",
         "|---|---|---|---|---|---|---|---|---|---|---|",

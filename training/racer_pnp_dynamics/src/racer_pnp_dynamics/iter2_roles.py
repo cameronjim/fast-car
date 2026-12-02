@@ -24,6 +24,7 @@ The split of session 3 is computed from the bag's run table by `plan_parts` and 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 
 from . import proto
@@ -120,7 +121,7 @@ def check_parts(parts: Iterable[proto.RunPart]) -> None:
         by_run.setdefault((p.bag, p.run_id), []).append(p)
     for key, ps in by_run.items():
         ps = sorted(ps, key=lambda q: q.t_from_s)
-        for a, b in zip(ps, ps[1:], strict=False):
+        for a, b in pairwise(ps):
             if b.t_from_s < a.t_to_s - 1e-9:
                 raise ValueError(f"{key}: parts {a.role} and {b.role} overlap")
 
@@ -131,9 +132,7 @@ def fit_parts(v07p_parts: Iterable[proto.RunPart], s3_parts: Iterable[proto.RunP
     development part of the 2026-11-15 session (H2)."""
     out = []
     for p in v07p_parts:
-        if p.bag == SESSION2_BAG:
-            out.append(p)
-        elif p.role in FIT_ROLES and not p.bag.startswith("2026-11-24T"):
+        if p.bag == SESSION2_BAG or (p.role in FIT_ROLES and not p.bag.startswith("2026-11-24T")):
             out.append(p)
     out += [p for p in s3_parts if p.role in FIT_ROLES]
     for p in out:

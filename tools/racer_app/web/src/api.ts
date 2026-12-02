@@ -149,6 +149,8 @@ export interface Prefs {
     rt_sched: boolean;
     /** PLAN_PNP P3: true sends recovery_enabled:=false (no automatic reverse; the Lean preset). */
     recovery_off: boolean;
+    /** PLAN_PNP P4: the lap memory's cap step per clean lap in m/s; null: the node's own (not sent). */
+    v_cap_step_mps: number | null;
   };
   tracker: { raceline: string };
 }
@@ -344,6 +346,7 @@ export class Api {
     pnp_dynamics_adaptation?: boolean;
     pnp_rt_sched?: boolean;
     pnp_recovery_off?: boolean;
+    pnp_v_cap_step_mps?: number;
     max_speed_mps?: number;
     min_speed_mps?: number;
     a_lat_max_mps2?: number;

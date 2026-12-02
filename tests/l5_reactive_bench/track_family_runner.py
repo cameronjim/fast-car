@@ -919,6 +919,13 @@ def run_benchmark(args: argparse.Namespace) -> dict:
             lap_params.update(dv1_lap)
             planner.update(dv1_planner)
             planner.update(json.loads(args.planner_params_json))
+            # PLAN_PNP P4 launch arguments: nothing is added at their defaults
+            lap_params.update(
+                pnp_launch.lap_step_parameters(
+                    "" if args.v_cap_step_mps is None else str(args.v_cap_step_mps),
+                    "true" if args.reset_on_brake else "false",
+                )
+            )
             lap_params.update(
                 {
                     # The heading the gate integrates from the gated steering command: what the
@@ -1985,6 +1992,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="cap of lap 1 (default: --v-max-mps); the planner's v_no_guidance_mps",
+    )
+    parser.add_argument(
+        "--v-cap-step-mps",
+        type=float,
+        default=None,
+        help="lap memory: pnp.launch.py v_cap_step_mps (cap change per clean lap, D v0); default: "
+        "the lap node's own",
+    )
+    parser.add_argument(
+        "--reset-on-brake",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="lap memory: pnp.launch.py reset_on_brake (PLAN_PNP P4)",
     )
     parser.add_argument(
         "--lap-zone-merge",

@@ -34,6 +34,10 @@ def test_prototype_maps_every_key_and_moves_the_bundles():
     assert value("--v-lap1-mps") == proto["v_lap1_mps"]
     assert value("--dv1-variant") == proto["dv1_variant"]
     assert "--dynamics-fast-mlp" in argv and "--no-dynamics-adaptation" in argv
+    # PLAN_PNP P4 / owner decision 45
+    assert value("--v-lap1-mps") == "0.9" and value("--v-cap-step-mps") == "0.2"
+    assert "--dynamics-mlp-float32" in argv and "--no-recovery-enabled" in argv
+    assert "--no-reset-on-brake" in argv
     i = argv.index("--lap-length-ratio")
     assert argv[i + 1 : i + 3] == [proto["lap_length_ratio_min"], proto["lap_length_ratio_max"]]
     assert value("--lap-memory") == "v1"
@@ -54,7 +58,8 @@ def test_lean_maps_every_key_with_no_learned_switch_and_d_v0():
     assert value("--perception-bundle") == MODELS + "/trackperc-v2-2026-11-14"
     assert "--no-dynamics-fast-mlp" in argv and "--no-dynamics-adaptation" in argv
     assert value("--lap-memory") == "v0" and "--dv1-variant" not in argv
-    assert value("--v-lap1-mps") == "0.5" and value("--v-max-mps") == "1.3"
+    assert value("--v-lap1-mps") == "0.9" and value("--v-max-mps") == "1.3"
+    assert value("--v-cap-step-mps") == "0.2"  # PLAN_PNP P4
     i = argv.index("--lap-length-ratio")
     assert argv[i + 1 : i + 3] == ["0.75", "1.5"]
     assert value("--lap-source") == "truth" and "--sim-time" in argv

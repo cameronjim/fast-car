@@ -3,7 +3,8 @@
 One short fixed scenario through tests/l5_reactive_bench/track_family_runner.py with
 `--pnp-profile lean`, so the stack runs as `pnp.launch.py profile:=lean` starts it on the car: net
 perception (trackperc-v2), dyn-v0.1 with no learned switch (no fast MLP, no adaptation), lap
-memory D v0, the session 2 lap settings (lap 1 cap 0.5, ceiling 1.3, length check 0.75 to 1.5).
+memory D v0, the session 2 lap settings (lap 1 cap 0.9, cap step 0.2, ceiling 1.3, length check 0.75
+to 1.5).
 The camera lap source has no sim counterpart: the simulator's lap oracle stands in for it
 (tests/l5_reactive_bench/pnp_profile.py). The dynamics bundle is a committed copy under
 fixtures/lean; the perception bundle is the one fixtures/prototype already holds (the same
@@ -17,7 +18,7 @@ simulated time.
 Pass, never loosened to get green: 5 laps, 0 wall contacts, every driver node still running when
 the run ends, no ERROR / FATAL line in a driver node's log, the net publishing (every LocalTrack
 from trackperc-v2, planner status naming dyn-v0.1 and trackperc-v2, the perception status says
-backend net), the lap memory guiding (guidance on laps after lap 1, lap 1 at the 0.5 cap, never
+backend net), the lap memory guiding (guidance on laps after lap 1, lap 1 at the 0.9 cap, never
 above 1.3), the only publisher on /drive_raw is mppi_planner_node, the only publisher on /drive
 is safety_node, and no STATE_FAULT. Solve time, samples, V and lap times go to the test output.
 Skipped without a sourced ROS workspace.

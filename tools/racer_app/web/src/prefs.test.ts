@@ -425,14 +425,15 @@ describe("prototype switches (owner decision 29)", () => {
     expect(s).toContain("float32 MLP");
     expect(s).toContain("rt_sched");
   });
-  it("preset sets every learned part and leaves adaptation and rt_sched off", () => {
+  it("preset sets every learned part, RT scheduling, float32 and no reverse, and leaves adaptation off", () => {
     const p = prototypePatch(options);
     expect(p).toMatchObject({
       backend: "net",
       perception: PROTOTYPE.perception,
       dynamics: PROTOTYPE.dynamics,
       v_max_mps: 1.3,
-      v_lap1_mps: 0.5,
+      v_lap1_mps: 0.9,
+      v_cap_step_mps: 0.2,
       lap_memory: true,
       lap_mode: "v1",
       lap_source: "camera",
@@ -441,11 +442,66 @@ describe("prototype switches (owner decision 29)", () => {
       lap_length_ratio_max: 1.5,
       dv1_variant: "K6",
       dynamics_fast_mlp: true,
-      dynamics_mlp_float32: false,
+      dynamics_mlp_float32: true,
       dynamics_adaptation: false,
-      rt_sched: false,
+      rt_sched: true,
+      recovery_off: true,
     });
     expect(pnpErrors({ ...DEFAULT_PREFS.pnp, ...p }, camera)).toEqual({});
+    expect(pnpBody(prefs({ pnp: { ...DEFAULT_PREFS.pnp, ...p } }), camera)).toMatchObject({
+      pnp_v_lap1_mps: 0.9,
+      pnp_v_cap_step_mps: 0.2,
+      pnp_dynamics_fast_mlp: true,
+      pnp_dynamics_mlp_float32: true,
+      pnp_rt_sched: true,
+      pnp_recovery_off: true,
+      pnp_dv1_variant: "K6",
+    });
+  });
+  it("preset matches PROFILES['prototype'] of pnp.launch.py (owner decision 45, PLAN_PNP P4)", () => {
+    const src = readFileSync(join(__dirname, "../../../../ros_ws/src/racer_bringup/launch/pnp.launch.py"), "utf8");
+    const block = /^\s*"prototype": \{\n([\s\S]*?)^\s*\},/m.exec(src);
+    expect(block, "PROFILES['prototype'] in pnp.launch.py").not.toBeNull();
+    const proto: Record<string, string> = {};
+    for (const m of block![1].matchAll(/^\s*"(\w+)": "([^"]*)",/gm)) proto[m[1]] = m[2];
+    const p = prototypePatch(camera);
+    const base = (path: string) => path.split("/").pop();
+    expect(Object.keys(proto).sort()).toEqual(
+      ["backend", "dv1_variant", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "dynamics_mlp_float32", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "reset_on_brake", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
+    );
+    expect(p.backend).toBe(proto.backend);
+    expect(p.perception).toBe(base(proto.perception_bundle));
+    expect(p.dynamics).toBe(base(proto.dynamics_bundle));
+    expect(p.dv1_variant).toBe(proto.dv1_variant);
+    expect(String(p.dynamics_fast_mlp)).toBe(proto.dynamics_fast_mlp);
+    expect(String(p.dynamics_mlp_float32)).toBe(proto.dynamics_mlp_float32);
+    expect(String(p.dynamics_adaptation)).toBe(proto.dynamics_adaptation);
+    expect(String(!p.recovery_off)).toBe(proto.recovery_enabled);
+    expect(proto.reset_on_brake).toBe("false"); // the launch default: the app sends nothing
+    expect(String(p.lap_memory)).toBe(proto.lap_memory);
+    expect(p.lap_mode).toBe(proto.lap_mode);
+    expect(p.lap_source).toBe(proto.lap_source);
+    expect(String(p.lap_counter)).toBe(proto.lap_counter);
+    expect(p.lap_rate_hz).toBe(Number(proto.lap_rate_hz));
+    expect(p.lap_length_ratio_min).toBe(Number(proto.lap_length_ratio_min));
+    expect(p.lap_length_ratio_max).toBe(Number(proto.lap_length_ratio_max));
+    expect(p.v_lap1_mps).toBe(Number(proto.v_lap1_mps));
+    expect(p.v_cap_step_mps).toBe(Number(proto.v_cap_step_mps));
+    expect(p.v_max_mps).toBe(Number(proto.v_max_mps));
+    // rt_sched is a launch argument, not a profile key; owner decision 45 runs the profile with it on
+    expect(proto).not.toHaveProperty("rt_sched");
+    expect(p.rt_sched).toBe(true);
+  });
+  it("cap step: sent only with lap memory (not observe), range checked, in the summary", () => {
+    const on = { lap_memory: true, v_cap_step_mps: 0.2 };
+    expect(pnpBody(withP(on), options)).toMatchObject({ pnp_v_cap_step_mps: 0.2 });
+    expect(pnpBody(withP({ v_cap_step_mps: 0.2 }), options)).not.toHaveProperty("pnp_v_cap_step_mps", expect.anything());
+    expect(pnpBody(withP({ ...on, lap_mode: "observe" }), options)).not.toHaveProperty("pnp_v_cap_step_mps", expect.anything());
+    expect(pnpBody(withP({ lap_memory: true }), options)).not.toHaveProperty("pnp_v_cap_step_mps", expect.anything());
+    expect(e({ v_cap_step_mps: 0 }).v_cap_step_mps).toBe("pnp cap step must be between 0.01 and 1 m/s");
+    expect(e({ v_cap_step_mps: 0.2 })).toEqual({});
+    expect(pnpSummary(withP(on), options)).toContain("step 0.20");
+    expect(DEFAULT_PREFS.pnp.v_cap_step_mps).toBeNull();
   });
   it("preset keeps the cap under the dynamics bundle's validity", () => {
     const limited = {
@@ -513,7 +569,7 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
     const p = leanPatch(camera);
     const base = (path: string) => path.split("/").pop();
     expect(Object.keys(lean).sort()).toEqual(
-      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "v_lap1_mps", "v_max_mps"].sort(),
+      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
     );
     expect(String(!p.recovery_off)).toBe(lean.recovery_enabled); // PLAN_PNP P3
     expect(p.backend).toBe(lean.backend);
@@ -529,6 +585,7 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
     expect(p.lap_length_ratio_min).toBe(Number(lean.lap_length_ratio_min));
     expect(p.lap_length_ratio_max).toBe(Number(lean.lap_length_ratio_max));
     expect(p.v_lap1_mps).toBe(Number(lean.v_lap1_mps));
+    expect(p.v_cap_step_mps).toBe(Number(lean.v_cap_step_mps)); // PLAN_PNP P4
     expect(p.v_max_mps).toBe(Number(lean.v_max_mps));
   });
 
@@ -542,7 +599,8 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
       pnp_perception: LEAN.perception,
       pnp_dynamics: LEAN.dynamics,
       pnp_v_max_mps: 1.3,
-      pnp_v_lap1_mps: 0.5,
+      pnp_v_lap1_mps: 0.9,
+      pnp_v_cap_step_mps: 0.2,
       pnp_lap_memory: true,
       pnp_lap_source: "camera",
       pnp_lap_rate_hz: 30,
@@ -562,12 +620,16 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
     expect(after).toMatchObject({ lap_mode: "v0", dv1_variant: "registered", dynamics_fast_mlp: false });
   });
 
-  it("turns automatic reverse off, and the Prototype preset turns it back on (PLAN_PNP P3)", () => {
+  it("turns automatic reverse off, and so does the Prototype preset (P3, owner decision 45)", () => {
     expect(leanPatch(camera).recovery_off).toBe(true);
     const back = { ...DEFAULT_PREFS.pnp, ...leanPatch(camera), ...prototypePatch(camera) };
-    expect(back.recovery_off).toBe(false);
-    expect(pnpBody(prefs({ pnp: back }), camera)).not.toHaveProperty("pnp_recovery_off", expect.anything());
+    expect(back.recovery_off).toBe(true);
+    expect(pnpBody(prefs({ pnp: back }), camera)).toMatchObject({ pnp_recovery_off: true });
     expect(DEFAULT_PREFS.pnp.recovery_off).toBe(false);
+  });
+  it("turns RT scheduling and float32 back off when switching from Prototype to Lean", () => {
+    const after = { ...DEFAULT_PREFS.pnp, ...prototypePatch(camera), ...leanPatch(camera) };
+    expect(after).toMatchObject({ rt_sched: false, dynamics_mlp_float32: false });
   });
 
   it("keeps the cap under the dynamics bundle's validity", () => {

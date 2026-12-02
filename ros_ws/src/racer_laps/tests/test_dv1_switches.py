@@ -251,7 +251,7 @@ def test_one_bad_lap_is_not_a_reset() -> None:
 
 
 def test_reset_on_an_obstacle_brake_where_the_bound_was_above_the_lap1_cap() -> None:
-    rig = Rig(reset_on_change=True)
+    rig = Rig(reset_on_change=True, reset_on_brake=True)
     rig.laps(2)
     rig.drive_until(rig.results[-1].t_cross_s + 1.0)
     b = rig.mem.station_set.v_bound(rig.mem.station_m, rig.mem.lap_in_progress, 0.2)[0]
@@ -260,15 +260,67 @@ def test_reset_on_an_obstacle_brake_where_the_bound_was_above_the_lap1_cap() -> 
     assert rig.mem.resets[-1][1] == "brake_where_bound_above_lap1_cap"
     assert rig.mem.guidance().v_cap_mps == 0.5
     # a timing event is never a reset trigger
-    rig2 = Rig(reset_on_change=True)
+    rig2 = Rig(reset_on_change=True, reset_on_brake=True)
     rig2.laps(2)
     rig2.drive_until(rig2.results[-1].t_cross_s + 1.0)
     rig2.mem.on_safety_event(0, 2, "watchdog")
     assert rig2.mem.resets == []
 
 
+def test_an_uncertain_gate_holds_the_cap_of_the_lap_in_progress() -> None:
+    """PLAN_PNP P4 (N1 in VERIFY_PNP): a dropped crossing makes the station uncertain; the cap
+    stays at the lap in progress's cap (never the lap-1 cap, never higher) until the next
+    crossing, with K6's lap node switches."""
+    rig = Rig(
+        reset_on_change=True,
+        station_uncertainty=True,
+        bound_hold_after_doubtful=True,
+        value_profile_mode="freeze_after_first_clean_lap",
+        zone_floor_mode="cap_wins",
+    )
+    rig.laps(3)
+    period = LAP_M / rig.speed
+    rig.drive_until(period * 3 + 1.0)
+    held = rig.mem.guidance().v_cap_mps
+    assert held > 0.5 and rig.mem.status()["station_uncertain"] is False
+    caps = []
+    t = period * 3 + 1.0
+    while t < period * 5 - 0.2:  # the crossing of lap 4 never comes
+        t += 0.1
+        rig.drive_until(t)
+        g = rig.mem.guidance()
+        caps.append(g.v_cap_mps)
+    assert rig.mem.status()["station_uncertain"] is True
+    assert rig.mem.guidance().s_m.shape == (0,)  # no station bound while uncertain
+    assert min(caps) == pytest.approx(held) and max(caps) == pytest.approx(held)
+    assert rig.mem.station_set.n_laps == 3 and rig.mem.resets == []
+
+
+def test_brake_above_the_lap1_cap_keeps_the_stored_laps_by_default() -> None:
+    """PLAN_PNP P4: reset_on_brake is off by default; an obstacle brake where the bound is above
+    the lap-1 cap leaves the stored laps and the cap alone (it still makes a caution zone)."""
+    assert LapConfig().reset_on_brake is False
+    rig = Rig(reset_on_change=True)
+    rig.laps(2)
+    rig.drive_until(rig.results[-1].t_cross_s + 1.0)
+    b = rig.mem.station_set.v_bound(rig.mem.station_m, rig.mem.lap_in_progress, 0.2)[0]
+    assert b > 0.5
+    n_laps, cap = rig.mem.station_set.n_laps, rig.mem.guidance().v_cap_mps
+    zones = rig.mem._zone_count
+    assert n_laps >= 1 and cap > 0.5
+    rig.mem.on_safety_event(0, 2, "ttc")
+    assert rig.mem.resets == []
+    assert rig.mem.station_set.n_laps == n_laps
+    assert rig.mem._zone_count == zones + 1
+    assert rig.mem.guidance().v_cap_mps > 0.5
+
+
 def test_no_brake_reset_without_the_switch_or_in_v0() -> None:
-    for kw in ({"mode": "v1"}, {"mode": "v0", "reset_on_change": True}):
+    for kw in (
+        {"mode": "v1"},
+        {"mode": "v0", "reset_on_change": True, "reset_on_brake": True},
+        {"mode": "v1", "reset_on_brake": True},
+    ):
         rig = Rig(**kw)  # type: ignore[arg-type]
         rig.laps(2)
         rig.drive_until(rig.results[-1].t_cross_s + 1.0)
@@ -332,7 +384,10 @@ def _above(doubtful: dict, after: dict) -> list[int]:
     return out
 
 
-def _doubtful_run(**kw: object) -> tuple[dict, Rig]:
+def _doubtful_run(doubt: str = "drop", **kw: object) -> tuple[dict, Rig]:
+    """Laps 1 to 3, a doubtful lap 4, lap 5. `doubt` "drop": the crossing of lap 4 is dropped
+    (lap 4 is a double lap, overdue part way); "sequence": lap 4 is closed on time by an event
+    whose number skips one (doubtful, never overdue)."""
     rig = Rig(
         station_uncertainty=True,
         station_uncertainty_rate=0.2,
@@ -348,12 +403,20 @@ def _doubtful_run(**kw: object) -> tuple[dict, Rig]:
             rig.mem.on_planner_status(STATE_DRIVING, 0.01)
         _drive_and_log(rig, period * k + 0.05, log)
         rig.event(period * k, k)
-    # the crossing of lap 4 is dropped: lap 4 is a double lap closed by event 5 (doubtful)
-    _drive_and_log(rig, period * 5 + 0.05, log)
-    r = rig.event(period * 5, 5)
-    assert r is not None and r.missed_gate
-    _drive_and_log(rig, period * 6 + 0.05, log)
-    r = rig.event(period * 6, 6)
+    if doubt == "drop":
+        # the crossing of lap 4 is dropped: lap 4 is a double lap closed by event 5 (doubtful)
+        _drive_and_log(rig, period * 5 + 0.05, log)
+        r = rig.event(period * 5, 5)
+        assert r is not None and r.missed_gate
+        _drive_and_log(rig, period * 6 + 0.05, log)
+        r = rig.event(period * 6, 6)
+    else:
+        # lap 4 closes on time, but its event number skips one (doubtful: sequence)
+        _drive_and_log(rig, period * 4 + 0.05, log)
+        r = rig.event(period * 4, 5)
+        assert r is not None and r.missed_gate
+        _drive_and_log(rig, period * 5 + 0.05, log)
+        r = rig.event(period * 5, 6)
     assert r is not None and not r.missed_gate
     return log, rig
 
@@ -366,8 +429,10 @@ def test_bound_hold_is_off_by_default_and_changes_nothing() -> None:
 
 
 def test_bound_hold_keeps_the_lap_after_a_doubtful_lap_at_or_below_it() -> None:
-    off, _ = _doubtful_run()
-    on, rig = _doubtful_run(bound_hold_after_doubtful=True)
+    # A doubtful lap that is never overdue: an overdue lap publishes its held cap with no arrays
+    # (PLAN_PNP P4), which already covers every bin of the lap after it.
+    off, _ = _doubtful_run("sequence")
+    on, rig = _doubtful_run("sequence", bound_hold_after_doubtful=True)
     # without the hold the lap after publishes higher bounds where the zone expired after the
     # doubtful lap; with it, none
     assert _above(off[4], off[5])

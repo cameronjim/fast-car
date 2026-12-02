@@ -13,6 +13,7 @@ import {
   DV1_VARIANTS,
   LAP_CHOICES,
   bundleLabel,
+  CAP_STEP_RANGE,
   gapErrors,
   lapChoice,
   lapChoicePatch,
@@ -171,7 +172,7 @@ export function TuneTab() {
               <button onClick={() => setPnp(leanPatch(options))}>Lean (D v0)</button>
             </div>
           </div>
-          <div class="sub">Prototype: net perception, dyn-v0.7p with fast MLP, D v1 K6 on the camera source, the session 2 lap settings. Lean: the same as profile:=lean, net perception v2, dyn-v0.1, no adaptation, D v0 on the camera source, the session 2 lap settings. Development runs: keep the speed cap, owner on the kill switch.</div>
+          <div class="sub">Prototype (the car default): net perception, dyn-v0.7p with fast float32 MLP, D v1 K6 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, RT scheduling on, no reverse. Lean (the baseline): the same as profile:=lean, net perception v2, dyn-v0.1, no adaptation, D v0 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, no reverse. Keep the speed cap, owner on the kill switch.</div>
           <NumRow
             label="Speed cap"
             unit="m/s"
@@ -275,6 +276,20 @@ export function TuneTab() {
                 error={pErr.v_lap1_mps}
                 onChange={(v) => setPnp({ v_lap1_mps: v })}
               />
+              {lap !== "observe" && (
+                <NumRow
+                  label="Cap step"
+                  unit="m/s"
+                  value={n.v_cap_step_mps}
+                  min={CAP_STEP_RANGE[0]}
+                  max={CAP_STEP_RANGE[1]}
+                  step={0.05}
+                  fallback={0.1}
+                  defaultLabel="lap node (0.1)"
+                  error={pErr.v_cap_step_mps}
+                  onChange={(v) => setPnp({ v_cap_step_mps: v })}
+                />
+              )}
               <div class="field">
                 <span>Lap source</span>
                 <div class="seg" role="group" aria-label="ML driver lap source">

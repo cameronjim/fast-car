@@ -107,6 +107,8 @@ def test_argument_defaults() -> None:
         "laser_yaw_from_vehicle_params": "true",
         "lap_memory": "false",
         "v_lap1_mps": "",
+        "v_cap_step_mps": "",
+        "reset_on_brake": "false",
         "lap_length_ratio_min": "0.0",
         "lap_length_ratio_max": "0.0",
         "lap_mode": "v0",
@@ -134,6 +136,7 @@ def test_argument_defaults() -> None:
     assert declared["deskew"].choices == ["true", "false"]
     assert declared["dynamics_adaptation"].choices == ["true", "false"]
     assert declared["recovery_enabled"].choices == ["true", "false"]
+    assert declared["reset_on_brake"].choices == ["true", "false"]
     assert declared["dynamics_fast_mlp"].choices == ["true", "false"]
     assert declared["dynamics_mlp_float32"].choices == ["true", "false"]
     assert declared["backend"].choices == ["net", "geometric"]
@@ -1263,7 +1266,7 @@ def test_k3s_is_k3_with_the_gate_weight_ttc_zones_and_the_bound_hold_only() -> N
         "bound_hold_after_doubtful": True,
         "ttc_warning_zone_laps": m.K3S_TTC_ZONE_LAPS,
     }
-    assert m.K3S_TTC_ZONE_LAPS > 0
+    assert m.K3S_TTC_ZONE_LAPS == 2  # PLAN_PNP P4 (was 100, the rest of a run)
     assert planner == {
         **k3_planner,
         "w_gate": m.K3S_W_GATE,
@@ -1441,14 +1444,16 @@ def test_profile_prototype_sets_the_learned_defaults() -> None:
     assert c["dynamics_bundle"].endswith("/dyn-v0.7p-2026-11-24")
     assert c["dynamics_fast_mlp"] == "true"
     assert c["dynamics_adaptation"] == "false"
-    assert c["dynamics_mlp_float32"] == "false"  # not part of the profile
+    assert c["dynamics_mlp_float32"] == "true"  # P4 / owner decision 45, with fast_mlp
     assert c["lap_memory"] == "true"
     assert c["lap_mode"] == "v1" and c["dv1_variant"] == "K6"
     assert c["lap_source"] == "camera" and c["lap_counter"] == "true"
     assert float(c["lap_rate_hz"]) == 30.0
     assert (float(c["lap_length_ratio_min"]), float(c["lap_length_ratio_max"])) == (0.75, 1.5)
-    assert float(c["v_lap1_mps"]) == 0.5 and float(c["v_max_mps"]) == 1.3
-    # not part of the profile
+    assert float(c["v_lap1_mps"]) == 0.9 and float(c["v_max_mps"]) == 1.3
+    assert float(c["v_cap_step_mps"]) == 0.2
+    assert c["recovery_enabled"] == "false" and c["reset_on_brake"] == "false"
+    # not part of the profile: rt_sched stays a launch argument (the app turns it on)
     assert c["rt_sched"] == "off" and c["deskew"] == "false" and c["lap_shadow"] == ""
 
 
@@ -1485,9 +1490,13 @@ def test_profile_prototype_builds_the_whole_learned_stack(monkeypatch, tmp_path)
     q = _flat_params(_planner_of(actions))
     p = _flat_params(_laps_nodes(actions)[0])
     assert q["dynamics_fast_mlp"] is True and "dynamics_adaptation" not in q
+    assert q["dynamics_mlp_float32"] is True and q["recovery_enabled"] is False
     assert q["use_lap_guidance"] is True and q["v_max_mps"] == 1.3
-    assert q["v_no_guidance_mps"] == 0.5
+    assert q["v_no_guidance_mps"] == 0.9
     assert p["lap_mode"] == "v1" and p["lap_source"] == "camera"
+    assert p["v_cap_start_mps"] == 0.9 and p["v_cap_step_mps"] == 0.2
+    assert "reset_on_brake" not in p  # false: the node default
+    assert p["ttc_warning_zone_laps"] == 2
     lap, planner = m.DV1_VARIANTS["K6"]
     for k, v in lap.items():
         assert p[k] == v, k
@@ -1509,16 +1518,21 @@ def test_profile_lean_sets_its_defaults() -> None:
     assert c["lap_source"] == "camera" and c["lap_counter"] == "true"
     assert float(c["lap_rate_hz"]) == 30.0
     assert (float(c["lap_length_ratio_min"]), float(c["lap_length_ratio_max"])) == (0.75, 1.5)
-    assert float(c["v_lap1_mps"]) == 0.5 and float(c["v_max_mps"]) == 1.3
+    assert float(c["v_lap1_mps"]) == 0.9 and float(c["v_max_mps"]) == 1.3
+    assert float(c["v_cap_step_mps"]) == 0.2  # P4 (owner decision 43)
     assert c["recovery_enabled"] == "false"  # P3: no automatic reverse
-    # not part of the profile: rt_sched stays a launch argument, the P4 lap values are not here
+    assert c["dynamics_mlp_float32"] == "false" and c["reset_on_brake"] == "false"
+    # not part of the profile: rt_sched stays a launch argument
     assert c["rt_sched"] == "off" and c["dv1_variant"] == "registered"
     assert c["deskew"] == "false" and c["lap_shadow"] == "" and c["monitor"] == "true"
 
 
 def test_profile_lean_explicit_arguments_win() -> None:
-    c = _declared_context("lean", v_lap1_mps="0.9", lap_mode="observe").launch_configurations
-    assert c["v_lap1_mps"] == "0.9" and c["lap_mode"] == "observe"
+    c = _declared_context(
+        "lean", v_lap1_mps="0.6", v_cap_step_mps="0.1", lap_mode="observe"
+    ).launch_configurations
+    assert c["v_lap1_mps"] == "0.6" and c["lap_mode"] == "observe"
+    assert c["v_cap_step_mps"] == "0.1"
     assert c["lap_source"] == "camera"
 
 
@@ -1534,9 +1548,11 @@ def test_profile_lean_builds_d_v0_with_no_learned_switch(monkeypatch, tmp_path) 
     p = _flat_params(_laps_nodes(actions)[0])
     assert "dynamics_fast_mlp" not in q and "dynamics_adaptation" not in q
     assert q["use_lap_guidance"] is True and q["v_max_mps"] == 1.3
-    assert q["v_no_guidance_mps"] == 0.5
+    assert q["v_no_guidance_mps"] == 0.9
     assert q["recovery_enabled"] is False
+    assert "dynamics_mlp_float32" not in q
     assert p["lap_mode"] == "v0" and p["lap_source"] == "camera"
+    assert p["v_cap_start_mps"] == 0.9 and p["v_cap_step_mps"] == 0.2
     assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
     for k in m.DV1_VARIANTS["K6"][1]:
         assert k not in q, k
@@ -1547,7 +1563,7 @@ def test_recovery_enabled_default_passes_nothing_and_false_turns_it_off(monkeypa
     m = _module()
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     assert _declared_context("none").launch_configurations["recovery_enabled"] == "true"
-    assert _declared_context("prototype").launch_configurations["recovery_enabled"] == "true"
+    assert _declared_context("prototype").launch_configurations["recovery_enabled"] == "false"
     q = _flat_params(_planner_of(m._make_actions(_context())))
     assert "recovery_enabled" not in q
     q = _flat_params(_planner_of(m._make_actions(_context(recovery_enabled="false"))))
@@ -1592,3 +1608,24 @@ def test_monitor_refuses_a_bad_value(monkeypatch) -> None:
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     with pytest.raises(RuntimeError, match="monitor must be true or false"):
         m._make_actions(_context(monitor="yes"))
+
+
+# PLAN_PNP P4: v_cap_step_mps and reset_on_brake pass nothing at their defaults.
+def test_lap_step_arguments_pass_nothing_by_default_and_reach_the_lap_node(
+    monkeypatch, tmp_path
+) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    base = {"lap_memory": "true", "dynamics_bundle": _bundle(tmp_path)}
+    p = _flat_params(_laps_nodes(m._make_actions(_context(**base)))[0])
+    assert "v_cap_step_mps" not in p and "reset_on_brake" not in p
+    p = _flat_params(
+        _laps_nodes(m._make_actions(_context(**base, v_cap_step_mps="0.2", reset_on_brake="true")))[
+            0
+        ]
+    )
+    assert p["v_cap_step_mps"] == 0.2 and p["reset_on_brake"] is True
+    assert m.lap_step_parameters("", "false") == {}
+    for bad in (("0.0", "false"), ("2.0", "false"), ("nan", "false"), ("", "yes")):
+        with pytest.raises(RuntimeError):
+            m.lap_step_parameters(*bad)

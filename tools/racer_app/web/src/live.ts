@@ -18,6 +18,7 @@ import {
   type PoseStampedLike,
   type SafetyEventLike,
 } from "./model";
+import { MONITOR_TOPIC, parseMonitor, type PnpMonitor } from "./monitor";
 
 export interface Stamped<T> {
   value: T;
@@ -37,8 +38,12 @@ export interface Live {
   map: OccupancyGridLike | null;
   pose: Stamped<{ x: number; y: number; yaw: number }> | null;
   events: EventLine[];
+  /** The ML driver's /pnp/monitor snapshot (5 Hz while pnp runs with its monitor). */
+  monitor: Stamped<PnpMonitor> | null;
   camUsb: string | null;
   camCsi: string | null;
+  /** False while the camera preview is unsubscribed because a run is active. */
+  camerasOn: boolean;
 }
 
 export function emptyLive(): Live {
@@ -55,8 +60,10 @@ export function emptyLive(): Live {
     map: null,
     pose: null,
     events: [],
+    monitor: null,
     camUsb: null,
     camCsi: null,
+    camerasOn: true,
   };
 }
 
@@ -74,11 +81,14 @@ export const LIVE_TOPICS = {
   map: "/map",
   pose: "/pose",
   events: "/safety/events",
+  monitor: MONITOR_TOPIC,
 } as const;
 
 export const CAMERA_USB = "/camera/usb/image_raw/compressed";
 export const CAMERA_CSI = "/camera/csi0/image_raw/compressed";
 const CAMERA_PERIOD_MS = 700;
+/** How often the camera subscriptions follow runActive() (ms). */
+export const CAMERA_GATE_MS = 250;
 
 interface FloatMsg {
   data: number;
@@ -92,7 +102,18 @@ interface CompressedImageLike {
   mime?: string;
 }
 
-export function startLive(ros: Pick<RosSource, "subscribe">, live: Live, showCameras: () => boolean): Unsubscribe {
+/**
+ * Subscribe the dashboard. `showCameras` drops camera frames (page hidden); `runActive` turns the
+ * camera preview subscriptions off altogether while a drive runs (PLAN_PNP P2: the duty-cycled
+ * preview made foxglove_bridge create and destroy the USB camera subscription about twice a
+ * second during runs, VERIFY_PNP F41). The bag records its own camera stream either way.
+ */
+export function startLive(
+  ros: Pick<RosSource, "subscribe">,
+  live: Live,
+  showCameras: () => boolean,
+  runActive: () => boolean = () => false,
+): Unsubscribe {
   const now = () => Date.now();
   let eventCounter = 0;
   const unsubs: Unsubscribe[] = [];
@@ -131,6 +152,10 @@ export function startLive(ros: Pick<RosSource, "subscribe">, live: Live, showCam
     ros.subscribe<SafetyEventLike>("/safety/events", (m) => {
       live.events = pushEvent(live.events, eventLine(m, eventCounter++));
     }),
+    ros.subscribe<StringMsg>(MONITOR_TOPIC, (m) => {
+      const snap = parseMonitor(m.data);
+      if (snap) live.monitor = { value: snap, at: now() };
+    }),
   );
 
   // Cameras: one frame every CAMERA_PERIOD_MS, and none at all while the card is hidden.
@@ -146,7 +171,25 @@ export function startLive(ros: Pick<RosSource, "subscribe">, live: Live, showCam
       },
       { oneShotEveryMs: CAMERA_PERIOD_MS },
     );
-  unsubs.push(camera(CAMERA_USB, "camUsb"), camera(CAMERA_CSI, "camCsi"));
+  let cams: Unsubscribe[] = [];
+  const gate = () => {
+    const want = !runActive();
+    live.camerasOn = want;
+    if (want === (cams.length > 0)) return;
+    if (want) {
+      cams = [camera(CAMERA_USB, "camUsb"), camera(CAMERA_CSI, "camCsi")];
+    } else {
+      cams.forEach((u) => u());
+      cams = [];
+    }
+  };
+  gate();
+  const timer = setInterval(gate, CAMERA_GATE_MS);
 
-  return () => unsubs.forEach((u) => u());
+  return () => {
+    clearInterval(timer);
+    cams.forEach((u) => u());
+    cams = [];
+    unsubs.forEach((u) => u());
+  };
 }

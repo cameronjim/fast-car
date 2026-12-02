@@ -1,7 +1,7 @@
 import { parse } from "@foxglove/rosmsg";
 import { MessageWriter } from "@foxglove/rosmsg2-serialization";
 import { describe, expect, it, vi } from "vitest";
-import { emptyLive, startLive } from "./live";
+import { CAMERA_GATE_MS, emptyLive, startLive } from "./live";
 import { RosLink } from "./ros";
 
 // A minimal stand-in for RosLink: records subscriptions and lets the test deliver messages.
@@ -28,6 +28,7 @@ describe("startLive", () => {
         "/lap/status",
         "/map",
         "/odom/wheel",
+        "/pnp/monitor",
         "/pose",
         "/safety/events",
         "/scan",
@@ -118,6 +119,53 @@ describe("startLive", () => {
     const stop = startLive(link as unknown as RosLink, emptyLive(), () => true);
     stop();
     expect(link.subs.size).toBe(0);
+  });
+
+  it("parses /pnp/monitor and ignores anything else on it", () => {
+    const link = new FakeLink();
+    const live = emptyLive();
+    startLive(link as unknown as RosLink, live, () => true);
+    link.deliver("/pnp/monitor", { data: JSON.stringify({ schema: "pnp-monitor/1", planner: { state: "DRIVING" }, stale: [] }) });
+    expect(live.monitor?.value.planner.state).toBe("DRIVING");
+    link.deliver("/pnp/monitor", { data: "garbage" });
+    link.deliver("/pnp/monitor", { data: JSON.stringify({ schema: "other/1" }) });
+    expect(live.monitor?.value.planner.state).toBe("DRIVING");
+  });
+
+  it("does not subscribe the camera preview while a run is active", () => {
+    const link = new FakeLink();
+    const live = emptyLive();
+    startLive(link as unknown as RosLink, live, () => true, () => true);
+    expect([...link.subs.keys()].some((t) => t.startsWith("/camera/"))).toBe(false);
+    expect(live.camerasOn).toBe(false);
+  });
+
+  it("drops the camera preview when a run starts and takes it back when it ends", () => {
+    vi.useFakeTimers();
+    try {
+      const link = new FakeLink();
+      const live = emptyLive();
+      let running = false;
+      const stop = startLive(link as unknown as RosLink, live, () => true, () => running);
+      const cams = () => [...link.subs.keys()].filter((t) => t.startsWith("/camera/")).sort();
+      expect(cams()).toEqual(["/camera/csi0/image_raw/compressed", "/camera/usb/image_raw/compressed"]);
+      running = true;
+      vi.advanceTimersByTime(CAMERA_GATE_MS);
+      expect(cams()).toEqual([]);
+      expect(live.camerasOn).toBe(false);
+      // no churn while the run lasts: nothing is subscribed again tick after tick
+      const spy = vi.spyOn(link, "subscribe");
+      vi.advanceTimersByTime(CAMERA_GATE_MS * 20);
+      expect(spy).not.toHaveBeenCalled();
+      running = false;
+      vi.advanceTimersByTime(CAMERA_GATE_MS);
+      expect(cams()).toHaveLength(2);
+      expect(live.camerasOn).toBe(true);
+      stop();
+      expect(link.subs.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stores a map and a scan", () => {

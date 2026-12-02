@@ -391,6 +391,15 @@ main.page.offline .num, main.page.offline .card .big { opacity: 0.55; }
 
 /* ---- live tab ----------------------------------------------------------------------------- */
 
+.strip { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--s2) var(--s4); display: grid; gap: var(--s2); min-width: 0; }
+.strip-head { display: flex; justify-content: space-between; gap: var(--s2); font-size: var(--t-sm); flex-wrap: wrap; }
+.strip-items { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin: 0; }
+.strip-item { display: grid; gap: 0; min-width: 0; }
+.strip-item dt { font-size: var(--t-xs); font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
+.strip-item dd { margin: 0; font-size: var(--t-sm); font-weight: 600; overflow-wrap: anywhere; }
+.strip-item.s-amber dd { color: var(--amber); }
+.strip-item.s-red dd { color: var(--red); }
+.strip-item.s-off dd { color: var(--text-3); }
 .gauges { display: grid; gap: var(--s4); grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .gauge { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--s3) var(--s4); display: grid; gap: 2px; min-width: 0; }
 .gauge .label { font-size: var(--t-xs); font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); display: flex; justify-content: space-between; gap: var(--s2); }

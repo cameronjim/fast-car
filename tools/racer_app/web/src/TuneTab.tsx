@@ -23,6 +23,7 @@ import {
   pnpErrors,
   pnpSpeedLimit,
   prefsProblems,
+  leanPatch,
   prototypePatch,
   samePrefs,
   RATIO_BAND,
@@ -167,9 +168,10 @@ export function TuneTab() {
             <span>Preset</span>
             <div class="seg" role="group" aria-label="ML driver preset">
               <button onClick={() => setPnp(prototypePatch(options))}>Prototype (all learned parts)</button>
+              <button onClick={() => setPnp(leanPatch(options))}>Lean (D v0)</button>
             </div>
           </div>
-          <div class="sub">Net perception, dyn-v0.7p with fast MLP, D v1 K6 on the camera source, the session 2 lap settings. Development runs: keep the speed cap, owner on the kill switch.</div>
+          <div class="sub">Prototype: net perception, dyn-v0.7p with fast MLP, D v1 K6 on the camera source, the session 2 lap settings. Lean: the same as profile:=lean, net perception v2, dyn-v0.1, no adaptation, D v0 on the camera source, the session 2 lap settings. Development runs: keep the speed cap, owner on the kill switch.</div>
           <NumRow
             label="Speed cap"
             unit="m/s"
@@ -290,16 +292,18 @@ export function TuneTab() {
               {pErr.lap_source && <div class="why">{pErr.lap_source}</div>}
               {lap === "v1" && (
                 <>
-                  <div class="field">
-                    <span>D v1 variant</span>
-                    <div class="seg" role="group" aria-label="ML driver D v1 variant">
+                  {/* A select, not a row of buttons: the row clipped after K4 (owner, 2026-11-30). */}
+                  <Field label="D v1 variant">
+                    <select
+                      value={n.dv1_variant}
+                      onChange={(e) => setPnp({ dv1_variant: e.currentTarget.value as (typeof DV1_VARIANTS)[number] })}
+                      aria-label="ML driver D v1 variant"
+                    >
                       {DV1_VARIANTS.map((v) => (
-                        <button key={v} aria-pressed={n.dv1_variant === v} onClick={() => setPnp({ dv1_variant: v })}>
-                          {v}
-                        </button>
+                        <option key={v} value={v}>{v}</option>
                       ))}
-                    </div>
-                  </div>
+                    </select>
+                  </Field>
                   {n.dv1_variant === "K3" && <div class="sub">K3 was unsafe in sim (B11): start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K3s" && <div class="sub">K3s is a development fix of K3 (heavier gate cost and TTC margin, TTC warning zones, bound held after a doubtful lap), unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K4" && <div class="sub">K4 is K3s's lap parts with a gate barrier in the planner (charges only plans inside the TTC warning band) instead of the heavier gate cost, unregistered: start with the speed cap, owner on the kill switch.</div>}

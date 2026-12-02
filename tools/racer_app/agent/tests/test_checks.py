@@ -74,6 +74,25 @@ def test_battery_shows_per_cell_voltage():
     assert "4.00 V per cell" in ck.check_battery(snap(ros=ros(voltage=12.0)), T).detail
 
 
+def test_battery_detail_shows_the_raw_reading_its_age_the_cell_value_and_both_thresholds():
+    # PLAN_PNP P2 / VERIFY_PNP N8: 10.8 V on 3S is 3.60 V per cell, amber, not red.
+    now = [0.0]
+    state = RosState(clock=lambda: now[0])
+    state.set_connected(True)
+    state.set_value("voltage_v", 10.8)
+    now[0] = 0.4
+    c = ck.check_battery(snap(ros=state.snapshot()), T)
+    assert c.level == ck.AMBER
+    assert c.detail == (
+        "VESC 10.80 V read 0.4 s ago, 3.60 V per cell (3S); "
+        "green from 3.70, red under 3.50 V per cell, getting low"
+    )
+
+
+def test_battery_thresholds_are_unchanged():
+    assert (T.cell_green_v, T.cell_red_v, T.battery_cells) == (3.70, 3.50, 3)
+
+
 def test_battery_without_reading_is_red():
     assert ck.check_battery(snap(ros=None), T).level == ck.RED
     state = RosState()

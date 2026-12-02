@@ -26,6 +26,7 @@ import type { VehicleInfo } from "./model";
 import { doneText, opTitle, OpsStore } from "./ops";
 import { DEFAULT_PREFS } from "./prefs";
 import { ProblemStore } from "./problems";
+import { runActive } from "./view";
 import { describeTokenStorage, type Target, type TokenStorageInfo } from "./platform";
 import { RosLink, type LinkStatus, type RosSource } from "./ros";
 import { SystemTab } from "./SystemTab";
@@ -226,7 +227,7 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
       latest.current = { ...latest.current, link: s };
       tickOps({ link: s });
     });
-    const stop = startLive(ros, live, () => !document.hidden);
+    const stop = startLive(ros, live, () => !document.hidden, () => runActive(latest.current.status, ops));
     ros.connect();
     const redraw = setInterval(() => setTick((t) => t + 1), 200);
     // While connected the "last seen" time follows the clock.

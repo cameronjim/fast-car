@@ -12,6 +12,7 @@ import {
   modeMatches,
   readyPill,
   recordingPill,
+  runActive,
   stackState,
 } from "./view";
 
@@ -89,6 +90,19 @@ describe("the optimistic state wins over the poll until the operation ends", () 
     expect(driveState(car.status(), store).state).toBe("idle");
     car.driveMode = "park";
     expect(driveState(car.status(), store)).toEqual({ state: "running", mode: "park" });
+  });
+  it("a run is active while a drive starts, runs or comes from a terminal (camera preview off)", () => {
+    const store = new OpsStore();
+    const car = running();
+    expect(runActive(car.status(), store)).toBe(false);
+    expect(runActive(null, store)).toBe(false);
+    car.driveMode = "pnp";
+    expect(runActive(car.status(), store)).toBe(true);
+    car.driveMode = null;
+    const external = { ...car.status(), drive: { mode: null, running: false, external: [{ mode: "pnp" }] } };
+    expect(runActive(external as never, store)).toBe(true);
+    store.begin({ kind: "drive-start", target: "pnp" }, never);
+    expect(runActive(car.status(), store)).toBe(true);
   });
   it("a park launch matches the park card", () => {
     expect(modeMatches("park", "park")).toBe(true);

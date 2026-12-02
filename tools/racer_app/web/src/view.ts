@@ -67,6 +67,14 @@ export function driveState(status: Status | null, store: OpsStore): DriveView {
   return { state: "idle", mode: null };
 }
 
+/**
+ * Is a run active: a drive starting, running or stopping, or one started from a terminal. The Live
+ * tab's camera preview is unsubscribed while this holds (PLAN_PNP P2).
+ */
+export function runActive(status: Status | null, store: OpsStore): boolean {
+  return driveState(status, store).state !== "idle" || (status?.drive.external?.length ?? 0) > 0;
+}
+
 /** Does a running mode (for example "park" or "gap_follow") belong to this card? */
 export function modeMatches(running: string | null, card: string): boolean {
   return !!running && (running === card || running.startsWith(card));

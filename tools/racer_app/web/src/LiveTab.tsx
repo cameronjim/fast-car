@@ -13,6 +13,7 @@ import {
   worldToPixel,
   type VehicleInfo,
 } from "./model";
+import { monitorStrip, MONITOR_TOPIC } from "./monitor";
 import { Card, Skeleton } from "./ui";
 import { ageLabel, freshness, type Freshness } from "./view";
 
@@ -27,6 +28,7 @@ export function LiveTab({ live, vehicle }: { live: Live; vehicle: VehicleInfo | 
       {c.status && !c.status.stack.running && (
         <div class="warnline">Car stopped: no live data</div>
       )}
+      <MonitorStrip live={live} />
       <Gauges live={live} vehicle={vehicle} />
       <div class="grid wide">
         <Cameras live={live} />
@@ -35,6 +37,32 @@ export function LiveTab({ live, vehicle }: { live: Live; vehicle: VehicleInfo | 
         <EventsFeed live={live} />
       </div>
     </div>
+  );
+}
+
+/** The ML driver's status strip, from /pnp/monitor (PLAN_PNP P2). Kept, greyed, when it stops. */
+function MonitorStrip({ live }: { live: Live }) {
+  const c = useApp();
+  const m = freshness(live.monitor, c.now);
+  return (
+    <section class={`strip ${m.stale ? "stale" : ""}`} aria-label="ML driver status">
+      <div class="strip-head">
+        <b>ML driver</b>
+        <span class={`muted ${m.stale && m.value ? "lvl-amber" : ""}`}>
+          {m.value ? (m.stale ? `stale, ${ageLabel(m.ageS)}` : "live") : `no ${MONITOR_TOPIC} (ML driver not running)`}
+        </span>
+      </div>
+      {m.value && (
+        <dl class="strip-items">
+          {monitorStrip(m.value).map((it) => (
+            <div key={it.label} class={`strip-item s-${m.stale ? "off" : it.level}`}>
+              <dt>{it.label}</dt>
+              <dd class="num">{it.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
   );
 }
 
@@ -245,7 +273,14 @@ function MapView({ live }: { live: Live }) {
 
 function Cameras({ live }: { live: Live }) {
   return (
-    <Card title="Cameras" info="About one frame a second, only while this tab is open. The bag records its own slower stream.">
+    <Card
+      title="Cameras"
+      info="About one frame a second while the page is open, and none while a drive runs (the preview is unsubscribed then). The bag records its own slower stream."
+      badge={<span class="muted">{live.camerasOn ? "preview" : "preview off while driving"}</span>}
+    >
+      {!live.camerasOn ? (
+        <div class="empty">Camera preview is off while a drive runs. The bag still records the cameras.</div>
+      ) : (
       <div class="camgrid">
         <figure>
           {live.camUsb ? <img src={live.camUsb} alt="USB camera" /> : <div class="ph">No {CAMERA_USB}</div>}
@@ -256,6 +291,7 @@ function Cameras({ live }: { live: Live }) {
           <figcaption>CSI camera 0</figcaption>
         </figure>
       </div>
+      )}
     </Card>
   );
 }

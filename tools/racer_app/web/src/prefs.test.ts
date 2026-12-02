@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Options, Prefs, Status } from "./api";
 import {
   CANDIDATE_BUNDLES,
   DEFAULT_PREFS,
+  LEAN,
   PROTOTYPE,
   bundleLabel,
   gapBody,
@@ -11,6 +14,7 @@ import {
   gapWhy,
   lapChoice,
   lapChoicePatch,
+  leanPatch,
   parseNum,
   patch,
   pnpBody,
@@ -20,6 +24,7 @@ import {
   pnpWhy,
   prefsProblems,
   prototypePatch,
+  runVariantTag,
   samePrefs,
   stackBody,
   trackerBody,
@@ -486,5 +491,91 @@ describe("prototype switches (owner decision 29)", () => {
   it("marks dyn-v0.10 (8 wide, ground scale) as a candidate (Y1 item failed); the prototype keeps dyn-v0.7p", () => {
     expect(bundleLabel("dyn-v0.10-2026-11-25")).toBe("dyn-v0.10-2026-11-25 (candidate)");
     expect(PROTOTYPE.dynamics).toBe("dyn-v0.7p-2026-11-24");
+  });
+});
+
+describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
+  const camera = { ...options, pnp: { ...options.pnp!, lap_modes: ["v0", "v1", "observe"], lap_sources: ["start_scan", "map_pose", "camera"], dynamics: [LEAN.dynamics], perception: [LEAN.perception] } } as unknown as Options;
+  const LAUNCH = join(__dirname, "../../../../ros_ws/src/racer_bringup/launch/pnp.launch.py");
+
+  /** PROFILES["lean"] of pnp.launch.py as name -> text. */
+  function launchLean(): Record<string, string> {
+    const src = readFileSync(LAUNCH, "utf8");
+    const block = /^\s*"lean": \{\n([\s\S]*?)^\s*\},/m.exec(src);
+    expect(block, "PROFILES['lean'] in pnp.launch.py").not.toBeNull();
+    const out: Record<string, string> = {};
+    for (const m of block![1].matchAll(/^\s*"(\w+)": "([^"]*)",/gm)) out[m[1]] = m[2];
+    return out;
+  }
+
+  it("matches PROFILES['lean'] of pnp.launch.py", () => {
+    const lean = launchLean();
+    const p = leanPatch(camera);
+    const base = (path: string) => path.split("/").pop();
+    expect(Object.keys(lean).sort()).toEqual(
+      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "v_lap1_mps", "v_max_mps"].sort(),
+    );
+    expect(p.backend).toBe(lean.backend);
+    expect(p.perception).toBe(base(lean.perception_bundle));
+    expect(p.dynamics).toBe(base(lean.dynamics_bundle));
+    expect(String(p.dynamics_fast_mlp)).toBe(lean.dynamics_fast_mlp);
+    expect(String(p.dynamics_adaptation)).toBe(lean.dynamics_adaptation);
+    expect(String(p.lap_memory)).toBe(lean.lap_memory);
+    expect(p.lap_mode).toBe(lean.lap_mode);
+    expect(p.lap_source).toBe(lean.lap_source);
+    expect(String(p.lap_counter)).toBe(lean.lap_counter);
+    expect(p.lap_rate_hz).toBe(Number(lean.lap_rate_hz));
+    expect(p.lap_length_ratio_min).toBe(Number(lean.lap_length_ratio_min));
+    expect(p.lap_length_ratio_max).toBe(Number(lean.lap_length_ratio_max));
+    expect(p.v_lap1_mps).toBe(Number(lean.v_lap1_mps));
+    expect(p.v_max_mps).toBe(Number(lean.v_max_mps));
+  });
+
+  it("sends explicit arguments, D v0 and no prototype switches, and is valid", () => {
+    const p = leanPatch(camera);
+    expect(pnpErrors({ ...DEFAULT_PREFS.pnp, ...p }, camera)).toEqual({});
+    const b = pnpBody(prefs({ pnp: { ...DEFAULT_PREFS.pnp, ...p } }), camera);
+    expect(b).toMatchObject({
+      mode: "pnp",
+      pnp_backend: "net",
+      pnp_perception: LEAN.perception,
+      pnp_dynamics: LEAN.dynamics,
+      pnp_v_max_mps: 1.3,
+      pnp_v_lap1_mps: 0.5,
+      pnp_lap_memory: true,
+      pnp_lap_source: "camera",
+      pnp_lap_rate_hz: 30,
+      pnp_lap_length_ratio_min: 0.75,
+      pnp_lap_length_ratio_max: 1.5,
+    });
+    // lap_mode v0, fast MLP off and adaptation off are the launch defaults: left out, as today
+    for (const k of ["pnp_lap_mode", "pnp_dv1_variant", "pnp_dynamics_fast_mlp", "pnp_dynamics_adaptation", "pnp_rt_sched", "pnp_require_lap_counter"]) {
+      expect(b).not.toHaveProperty(k, expect.anything());
+    }
+    expect(b).not.toHaveProperty("profile");
+  });
+
+  it("clears a D v1 variant left from the Prototype preset", () => {
+    const after = { ...DEFAULT_PREFS.pnp, ...prototypePatch(camera), ...leanPatch(camera) };
+    expect(after).toMatchObject({ lap_mode: "v0", dv1_variant: "registered", dynamics_fast_mlp: false });
+  });
+
+  it("keeps the cap under the dynamics bundle's validity", () => {
+    const limited = { ...camera, pnp: { ...camera.pnp!, dynamics_v_max_mps: { [LEAN.dynamics]: 1.0 } } } as unknown as Options;
+    expect(leanPatch(limited).v_max_mps).toBe(1.0);
+  });
+});
+
+describe("run header variant tag (PLAN_PNP P2)", () => {
+  const withP = (over: Partial<Prefs["pnp"]>): Prefs => prefs({ pnp: { ...DEFAULT_PREFS.pnp, ...over } });
+  it("names D v1 and the selected variant for the ML driver", () => {
+    expect(runVariantTag(withP({ lap_memory: true, lap_mode: "v1", dv1_variant: "K6" }), "pnp")).toBe("D v1 K6");
+    expect(runVariantTag(withP({ lap_memory: true, lap_mode: "v1", dv1_variant: "registered" }), "pnp")).toBe("D v1 registered");
+    expect(runVariantTag(withP({ lap_memory: true, lap_mode: "v0" }), "pnp")).toBe("D v0");
+  });
+  it("is empty for other modes, no mode, or lap learning off", () => {
+    expect(runVariantTag(withP({ lap_memory: true, lap_mode: "v1", dv1_variant: "K6" }), "gap_follow:lane")).toBe("");
+    expect(runVariantTag(withP({ lap_memory: true, lap_mode: "v1", dv1_variant: "K6" }), null)).toBe("");
+    expect(runVariantTag(withP({ lap_memory: false }), "pnp")).toBe("");
   });
 });

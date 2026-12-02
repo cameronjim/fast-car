@@ -134,7 +134,12 @@ def test_a_rule_that_loosens_a_gp2g_threshold_or_the_replaced_items_is_refused()
 
 
 def test_the_committed_rule_files_parse_against_gp2g() -> None:
-    files = sorted((ROOT / iter_rule.RULE_DIR).glob("*.yaml"))
+    from racer_pnp_dynamics.stages_iter import VERSIONS
+
+    # the first iteration's rule files (the second iteration's are checked in test_dyn_iter2)
+    first = {v.model_id for v in VERSIONS.values()}
+    files = sorted(f for f in (ROOT / iter_rule.RULE_DIR).glob("*.yaml") if f.stem in first)
+    assert len(files) == len(first)
     for f in files:
         r = iter_rule.parse_rule(f.read_bytes(), C06.gate)
         assert r.doc["reference"] == "dyn-v0.7p-2026-11-24"

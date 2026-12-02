@@ -146,3 +146,15 @@ def test_select_ships_only_an_eligible_config_by_worst_ratio():
     assert table["b_h8"]["mean_worst_ratio"] == pytest.approx(1.02)
     with pytest.raises(ValueError):
         iter2_rule.select(val, REF, ("missing",))
+
+
+def test_the_committed_rule_files_parse():
+    from racer_pnp_dynamics.stages_iter2 import VERSIONS, rule_relative
+
+    for v in VERSIONS.values():
+        r = iter2_rule.parse_rule((ROOT / rule_relative(v.model_id)).read_bytes())
+        assert r.doc["reference"] == "dyn-v0.7p-2026-11-24"
+        assert r.doc["candidate"]["model_id"] == v.model_id
+        assert r.doc["candidate"]["configs"] == list(v.configs)
+        assert r.doc["candidate"]["shipping_from"] == list(v.allowed_configs)
+        assert r.doc["candidate"]["seeds"] == list(v.seeds)

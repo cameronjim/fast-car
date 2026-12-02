@@ -887,7 +887,9 @@ TEST(PlannerTiming, AGapOverFiftyMillisecondsRestartsTheRampFromZeroInOneTicksSt
   TickOutput out = run_ticks(r, &t, 100);
   ASSERT_EQ(out.state, PlannerState::Driving);
   ASSERT_GT(out.cmd.speed_mps, 0.2);
-  t += 0.4;  // a stall
+  t += 0.4;  // a stall: safety_node's watchdog braked, so its newest output is 0 (PLAN_PNP P3: the
+             // ramp restarts from the fresh gated speed; test_planner_stop.cpp has the other case)
+  r.gated_speed = 0.0;
   out = r.tick(t);
   EXPECT_TRUE(out.gap_reset);
   const double up = 0.45 * r.g.max_acceleration_mps2 * 0.02;

@@ -60,3 +60,28 @@ uint8 SPEED_LIMITER_LAP_BOUND=5
 uint8 SPEED_LIMITER_VALIDITY=6
 uint8 SPEED_LIMITER_SAMPLE_CHOICE=7
 uint8 speed_limiter
+# PLAN_PNP P3 (appended; every field above is unchanged).
+# The stand or move choice of this tick's solve: the lowest cost among the collision free samples
+# that move (mean speed command over the plan window at least the floor) and among those that
+# stand. NaN when that class has no collision free sample, both NaN when every sample collided or
+# no solver ran. Then the number of collision free samples in each class.
+float32 best_move_cost
+float32 best_still_cost
+uint16 clean_move_samples
+uint16 clean_still_samples
+# The speed floor in use (m/s): the bundle's speed dead zone plus speed_floor_margin_mps.
+float32 speed_floor_mps
+# What holds the track confidence under 1: NONE at confidence 1; NO_TRACK when no usable track
+# (missing, failed contract, not finite, not projected); otherwise the lowest of the four ramps
+# (ties in this order), or RISE when the raw confidence is higher and the rise limit holds it.
+uint8 CONFIDENCE_BINDING_NONE=0
+uint8 CONFIDENCE_BINDING_NO_TRACK=1
+uint8 CONFIDENCE_BINDING_INTRUSION=2
+uint8 CONFIDENCE_BINDING_RESIDUAL=3
+uint8 CONFIDENCE_BINDING_VALID_COUNT=4
+uint8 CONFIDENCE_BINDING_AGE=5
+uint8 CONFIDENCE_BINDING_RISE=6
+uint8 confidence_binding
+# DRIVING with a plan under the speed floor while the wheel speed is still above it: the speed
+# command ramps down at stop_ramp_mps2 instead of BLOCKED (state stays DRIVING).
+bool slowing

@@ -801,3 +801,18 @@ def test_the_driving_reference_switch_is_sent_only_when_on_and_only_if_declared(
 def test_the_prefs_default_the_driving_reference_off():
     assert Prefs().pnp.driving_reference is False
     assert Prefs.model_validate({"pnp": {"driving_reference": True}}).pnp.driving_reference
+
+
+# -- PLAN_PNP P3: recovery off (the Lean preset) ---------------------------------------------------
+
+
+def test_recovery_off_sends_recovery_enabled_false_only_when_on_and_only_if_declared():
+    assert REAL["recovery_enabled"] == ("true", "false")
+    assert "recovery_enabled" not in build(lap(), launch=REAL)
+    assert build(lap(recovery_off=True), launch=REAL).endswith(" recovery_enabled:=false")
+    with pytest.raises(cmd.CommandError, match="must be true or false"):
+        build(lap(recovery_off="true"), launch=REAL)
+    with pytest.raises(cmd.CommandError, match="recovery_enabled=false is not available"):
+        build(lap(recovery_off=True), launch=DECL_RATE)
+    assert Prefs().pnp.recovery_off is False
+    assert Prefs.model_validate({"pnp": {"recovery_off": True}}).pnp.recovery_off

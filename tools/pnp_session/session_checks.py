@@ -120,6 +120,16 @@ LIMITER_NAMES = {
     6: "validity",
     7: "sample_choice",
 }
+#: PlannerTiming.confidence_binding values (PLAN_PNP P3).
+BINDING_NAMES = {
+    0: "none",
+    1: "no_track",
+    2: "intrusion",
+    3: "residual",
+    4: "valid_count",
+    5: "age",
+    6: "rise",
+}
 #: rcl_interfaces/Log levels.
 LOG_LEVELS = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
 LOG_WARN = 30
@@ -207,10 +217,13 @@ class SessionData:
     st_cycle: list[int] = field(default_factory=list)
     st_age: list[float] = field(default_factory=list)
     st_conf: list[float] = field(default_factory=list)
-    # planner timing: arrival, cycle, speed limiter
+    # planner timing: arrival, cycle, speed limiter; P3 fields (None in a bag from before P3):
+    # slowing, confidence binding
     tm_t: list[float] = field(default_factory=list)
     tm_cycle: list[int] = field(default_factory=list)
     tm_limiter: list[int] = field(default_factory=list)
+    tm_slowing: list[bool | None] = field(default_factory=list)
+    tm_binding: list[int | None] = field(default_factory=list)
     # lap guidance: arrival, cap
     gd_t: list[float] = field(default_factory=list)
     gd_cap: list[float] = field(default_factory=list)
@@ -276,6 +289,10 @@ def data_from_messages(
             out.tm_t.append(t)
             out.tm_cycle.append(int(m.cycle))
             out.tm_limiter.append(int(m.speed_limiter))
+            slowing = getattr(m, "slowing", None)
+            binding = getattr(m, "confidence_binding", None)
+            out.tm_slowing.append(None if slowing is None else bool(slowing))
+            out.tm_binding.append(None if binding is None else int(binding))
         elif topic == TOPIC_GUIDANCE:
             out.gd_t.append(t)
             out.gd_cap.append(float(m.v_cap_mps))
@@ -1031,6 +1048,46 @@ def warnings(d: SessionData) -> list[dict[str, Any]]:
     return sorted(groups.values(), key=lambda g: (-g["count"], g["first_status_s"]))
 
 
+def stop_check(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """PLAN_PNP P3 acceptance: BLOCKED ticks with the car moving (estimate over MOVING_MPS),
+    reverse commands, slowing ticks and episodes, and what held the track confidence under 1 on
+    DRIVING ticks. The last two need the P3 timing fields (None for a bag from before P3)."""
+    sl = _rng(d.st_t, a, b)
+    blocked_moving = sum(
+        1 for k in range(sl.start, sl.stop)
+        if d.st_state[k] == STATE_BLOCKED and d.st_est[k] > MOVING_MPS
+    )  # fmt: skip
+    reverse = sum(1 for k in range(sl.start, sl.stop) if d.st_cmd[k] < 0.0)
+    tl = _rng(d.tm_t, a, b)
+    flags = [d.tm_slowing[k] for k in range(tl.start, tl.stop) if k < len(d.tm_slowing)]
+    have_p3 = any(f is not None for f in flags)
+    slowing_ticks = episodes = None
+    binding: dict[str, int] | None = None
+    if have_p3:
+        slowing_ticks = sum(1 for f in flags if f)
+        episodes = sum(1 for i, f in enumerate(flags) if f and (i == 0 or not flags[i - 1]))
+        by_cycle = {
+            d.tm_cycle[k]: d.tm_binding[k]
+            for k in range(tl.start, tl.stop)
+            if k < len(d.tm_binding)
+        }
+        counts: Counter[str] = Counter()
+        for k in range(sl.start, sl.stop):
+            if d.st_state[k] != STATE_DRIVING or not d.st_conf[k] < 1.0:
+                continue
+            v = by_cycle.get(d.st_cycle[k])
+            if v is not None:
+                counts[BINDING_NAMES.get(v, str(v))] += 1
+        binding = dict(counts.most_common())
+    return {
+        "blocked_moving_ticks": blocked_moving,
+        "reverse_commands": reverse,
+        "slowing_ticks": slowing_ticks,
+        "slowing_episodes": episodes,
+        "confidence_binding": binding,
+    }
+
+
 def run_block(
     d: SessionData, index: int, a: float, b: float, boundary: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1055,6 +1112,7 @@ def run_block(
         "sample_changes": sample_changes(d, a, b),
         "track": track_quality(d, a, b),
         "lap_resets": lap_resets(d, a, b),
+        "stop_check": stop_check(d, a, b),
     }
 
 
@@ -1157,6 +1215,18 @@ def _p1_lines(r: dict[str, Any]) -> list[str]:
             else ""
         )
         + "."
+    )
+    st = r["stop_check"]
+    p3 = (
+        f"slowing {st['slowing_ticks']} ticks in {st['slowing_episodes']} episodes; confidence "
+        "under 1 held by "
+        + (", ".join(f"{k} {v}" for k, v in st["confidence_binding"].items()) or "nothing")
+        if st["slowing_ticks"] is not None
+        else "slowing and confidence binding not in this bag (before P3)"
+    )
+    lines.append(
+        f"Stop check (P3): BLOCKED ticks at speed over {MOVING_MPS} m/s "
+        f"{st['blocked_moving_ticks']}, reverse commands {st['reverse_commands']}; {p3}."
     )
     resets = r["lap_resets"]
     lines.append(

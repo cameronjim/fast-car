@@ -59,6 +59,7 @@ def test_lean_maps_every_key_with_no_learned_switch_and_d_v0():
     assert argv[i + 1 : i + 3] == ["0.75", "1.5"]
     assert value("--lap-source") == "truth" and "--sim-time" in argv
     assert notes["not_applied"] == {"lap_counter": "true", "lap_rate_hz": "30.0"}
+    assert "--no-recovery-enabled" in argv  # PLAN_PNP P3: no automatic reverse
 
 
 def test_an_unknown_profile_key_refuses():

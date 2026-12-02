@@ -528,6 +528,8 @@ class PnpLap:
     driving_reference: object = False
     dynamics_adaptation: object = False
     rt_sched: object = False
+    # PLAN_PNP P3: true sends recovery_enabled:=false (the planner never reverses).
+    recovery_off: object = False
 
 
 def parse_launch_declarations(text: str) -> dict[str, tuple[str, ...] | None]:
@@ -642,6 +644,7 @@ def _pnp_lap_args(
         ("pnp_driving_reference", lap.driving_reference),
         ("pnp_dynamics_adaptation", lap.dynamics_adaptation),
         ("pnp_rt_sched", lap.rt_sched),
+        ("pnp_recovery_off", lap.recovery_off),
     ):
         if not isinstance(value, bool):
             raise CommandError(f"{name} must be true or false")
@@ -709,6 +712,8 @@ def _pnp_lap_args(
         used.append(("dynamics_adaptation", "true", None))
     if lap.rt_sched:
         used.append(("rt_sched", "on", "on"))
+    if lap.recovery_off:
+        used.append(("recovery_enabled", "false", "false"))
     if ratio_on:
         used.append(("lap_length_ratio_min", f"{r_lo:.2f}", None))
         used.append(("lap_length_ratio_max", f"{r_hi:.2f}", None))

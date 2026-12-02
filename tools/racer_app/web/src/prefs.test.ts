@@ -513,8 +513,9 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
     const p = leanPatch(camera);
     const base = (path: string) => path.split("/").pop();
     expect(Object.keys(lean).sort()).toEqual(
-      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "v_lap1_mps", "v_max_mps"].sort(),
+      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "v_lap1_mps", "v_max_mps"].sort(),
     );
+    expect(String(!p.recovery_off)).toBe(lean.recovery_enabled); // PLAN_PNP P3
     expect(p.backend).toBe(lean.backend);
     expect(p.perception).toBe(base(lean.perception_bundle));
     expect(p.dynamics).toBe(base(lean.dynamics_bundle));
@@ -547,6 +548,7 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
       pnp_lap_rate_hz: 30,
       pnp_lap_length_ratio_min: 0.75,
       pnp_lap_length_ratio_max: 1.5,
+      pnp_recovery_off: true,
     });
     // lap_mode v0, fast MLP off and adaptation off are the launch defaults: left out, as today
     for (const k of ["pnp_lap_mode", "pnp_dv1_variant", "pnp_dynamics_fast_mlp", "pnp_dynamics_adaptation", "pnp_rt_sched", "pnp_require_lap_counter"]) {
@@ -558,6 +560,14 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
   it("clears a D v1 variant left from the Prototype preset", () => {
     const after = { ...DEFAULT_PREFS.pnp, ...prototypePatch(camera), ...leanPatch(camera) };
     expect(after).toMatchObject({ lap_mode: "v0", dv1_variant: "registered", dynamics_fast_mlp: false });
+  });
+
+  it("turns automatic reverse off, and the Prototype preset turns it back on (PLAN_PNP P3)", () => {
+    expect(leanPatch(camera).recovery_off).toBe(true);
+    const back = { ...DEFAULT_PREFS.pnp, ...leanPatch(camera), ...prototypePatch(camera) };
+    expect(back.recovery_off).toBe(false);
+    expect(pnpBody(prefs({ pnp: back }), camera)).not.toHaveProperty("pnp_recovery_off", expect.anything());
+    expect(DEFAULT_PREFS.pnp.recovery_off).toBe(false);
   });
 
   it("keeps the cap under the dynamics bundle's validity", () => {

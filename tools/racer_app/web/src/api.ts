@@ -147,6 +147,8 @@ export interface Prefs {
     driving_reference: boolean;
     dynamics_adaptation: boolean;
     rt_sched: boolean;
+    /** PLAN_PNP P3: true sends recovery_enabled:=false (no automatic reverse; the Lean preset). */
+    recovery_off: boolean;
   };
   tracker: { raceline: string };
 }
@@ -341,6 +343,7 @@ export class Api {
     pnp_driving_reference?: boolean;
     pnp_dynamics_adaptation?: boolean;
     pnp_rt_sched?: boolean;
+    pnp_recovery_off?: boolean;
     max_speed_mps?: number;
     min_speed_mps?: number;
     a_lat_max_mps2?: number;

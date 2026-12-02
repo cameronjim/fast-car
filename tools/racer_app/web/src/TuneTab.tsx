@@ -231,6 +231,7 @@ export function TuneTab() {
               ["driving_reference", "Driving reference (alias guard)", "ML driver driving reference"],
               ["dynamics_adaptation", "Adaptation", "ML driver dynamics adaptation"],
               ["rt_sched", "RT scheduling", "ML driver rt_sched"],
+              ["recovery_off", "No reverse (recovery off)", "ML driver recovery off"],
             ] as const
           ).map(([key, label, aria]) => (
             <div class="field" key={key}>

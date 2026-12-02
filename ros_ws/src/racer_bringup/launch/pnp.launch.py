@@ -77,7 +77,10 @@ Prototype profile (owner decision 29, default none):
 * `profile:=lean` (PLAN_PNP P1) is the stack of run 4 on 2026-11-30 with D v0: `backend:=net` with
   trackperc-v2, dyn-v0.1 (`dynamics_fast_mlp` and `dynamics_adaptation` false), `lap_mode:=v0`,
   `lap_source:=camera` and the same session 2 lap settings. Same mechanism; `rt_sched` stays a
-  launch argument.
+  launch argument. PLAN_PNP P3 adds `recovery_enabled:=false` to it: no automatic reverse.
+* `recovery_enabled` (default true, PLAN_PNP P3): false passes the planner's `recovery_enabled`
+  false, so it never reverses and stays BLOCKED until a forward plan returns. With true the
+  planner gets no extra parameter.
 
 Monitor (PLAN_PNP P1):
 
@@ -177,6 +180,7 @@ PROFILES: dict[str, dict[str, str]] = {
     # profile:=lean (PLAN_PNP P1, owner decisions 41 to 44): the stack of run 4 on 2026-11-30 with D v0 from 2026-11-23:
     # net perception v2, dyn-v0.1 (no learned block, so dynamics_fast_mlp has nothing to do), no adaptation, lap memory
     # v0 on the camera source with the session 2 lap settings. The P4 lap values (lap 1 at 0.9, step 0.2) are not here.
+    # P3: no automatic reverse (4 reverses and an exhaustion in run 1 of 2026-11-30, none useful).
     "lean": {
         "backend": "net",
         "perception_bundle": "/workspace/data/pnp/models/trackperc-v2-2026-11-14",
@@ -192,6 +196,7 @@ PROFILES: dict[str, dict[str, str]] = {
         "lap_length_ratio_max": "1.5",
         "v_lap1_mps": "0.5",
         "v_max_mps": "1.3",
+        "recovery_enabled": "false",
     },
 }
 
@@ -356,6 +361,15 @@ def adaptation_parameters(enabled: bool) -> dict:
     """Planner parameters of the online speed adaptation: none when off, so a launch without it
     starts the planner exactly as before."""
     return {ADAPTATION_PARAM: True} if enabled else {}
+
+
+RECOVERY_PARAM = "recovery_enabled"
+
+
+def recovery_parameters(enabled: bool) -> dict:
+    """Planner parameter of the reverse recovery switch (PLAN_PNP P3): none when on (the planner's
+    own default), so a launch with it on starts the planner exactly as before."""
+    return {} if enabled else {RECOVERY_PARAM: False}
 
 
 FAST_MLP_PARAM = "dynamics_fast_mlp"
@@ -1010,6 +1024,8 @@ def _make_actions(context: LaunchContext) -> list:
     planner_params.update(fast_mlp_parameters(_bool(fast_mlp, FAST_MLP_PARAM)))
     mlp_float32 = LaunchConfiguration(MLP_FLOAT32_PARAM, default="false").perform(context).strip()
     planner_params.update(mlp_float32_parameters(_bool(mlp_float32, MLP_FLOAT32_PARAM)))
+    recovery = LaunchConfiguration(RECOVERY_PARAM, default="true").perform(context).strip()
+    planner_params.update(recovery_parameters(_bool(recovery, RECOVERY_PARAM)))
     lap_memory = _bool(arg("lap_memory"), "lap_memory")
     deskew_on = _bool(arg("deskew"), "deskew")
     scan_remapping = DESKEW_REMAPPING if deskew_on else None
@@ -1448,6 +1464,16 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "PROTOTYPE: online bias and gain correction of the dynamics model's speed "
                     "channel from the wheel speed (default off: the planner is unchanged)."
+                ),
+            ),
+            DeclareLaunchArgument(
+                RECOVERY_PARAM,
+                default_value=_ProfileDefault(RECOVERY_PARAM, "true"),
+                choices=["true", "false"],
+                description=(
+                    "PLAN_PNP P3. false: the planner never reverses (no automatic recovery); it "
+                    "stays BLOCKED until a forward plan returns. true (default): the planner is "
+                    "unchanged. profile:=lean sets false."
                 ),
             ),
             DeclareLaunchArgument(

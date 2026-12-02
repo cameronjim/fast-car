@@ -26,6 +26,7 @@
 //              recover_max_attempts the recovery is exhausted: BLOCKED, reason 5, for at least
 //              recover_exhausted_hold_s and until the car is moved (a drivable forward plan for
 //              recover_release_s).
+//   Disabled   RecoveryParams::enabled false: none of the above ever happens.
 #ifndef RACER_PLANNER_RECOVERY_HPP_
 #define RACER_PLANNER_RECOVERY_HPP_
 
@@ -39,6 +40,10 @@
 namespace racer_planner {
 
 struct RecoveryParams {
+  // The master switch (PLAN_PNP P3). false: update() never starts, plans or exhausts a recovery
+  // (it stays Idle and reports nothing), so the planner reports BLOCKED with the drivability
+  // reason and never commands reverse.
+  bool enabled = true;
   double recover_distance_m = 0.35;
   double recover_speed_mps = 0.30;
   double recover_max_s = 2.5;

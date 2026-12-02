@@ -537,7 +537,10 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
       if (hit_[k]) continue;
       double& b = cls_[k] ? best_move : best_still;
       b = std::min(b, cost_[k]);
+      ++(cls_[k] ? out.clean_move : out.clean_still);
     }
+    if (out.clean_move > 0) out.best_move_cost = best_move;
+    if (out.clean_still > 0) out.best_still_cost = best_still;
     const unsigned char best_class = best_move + p_.move_margin < best_still ? 1 : 0;
     int in_class = 0;
     double j_min_c = 1e300;

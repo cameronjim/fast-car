@@ -95,7 +95,12 @@ def profile_argv(profile: dict[str, str], models_dir: str) -> tuple[list[str], d
     for key in ("perception_bundle", "dynamics_bundle"):
         if key in p:
             argv += ["--" + key.replace("_", "-"), _bundle(p.pop(key), models_dir)]
-    for key in ("dynamics_fast_mlp", "dynamics_adaptation", "dynamics_mlp_float32"):
+    for key in (
+        "dynamics_fast_mlp",
+        "dynamics_adaptation",
+        "dynamics_mlp_float32",
+        "recovery_enabled",
+    ):
         if key in p:
             argv.append(_flag(key.replace("_", "-"), p.pop(key)))
     if "lap_length_ratio_min" in p or "lap_length_ratio_max" in p:

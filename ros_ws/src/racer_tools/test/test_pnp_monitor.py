@@ -207,3 +207,26 @@ def test_the_log_line_names_every_layer() -> None:
     empty = Monitor.line(Monitor().snapshot(0.0))
     assert empty.startswith("- v -/- cmd -") and "safety none" in empty
     assert "stale planner,timing,guidance,perception,laps,counter" in empty
+
+
+def test_p3_timing_fields_slowing_and_the_confidence_binding() -> None:
+    m = Monitor()
+    everything(m, 10.0)
+    m.on_timing(
+        NS(
+            speed_limiter=6, final_sequence=0, slowing=True, confidence_binding=5,
+            speed_floor_mps=0.25, best_move_cost=-3.2, best_still_cost=float("nan"),
+        ),
+        10.0,
+    )  # fmt: skip
+    m.on_planner(planner(cycle=2, track_confidence=0.8), 10.0)
+    snap = m.snapshot(10.0)
+    tm = json.loads(Monitor.to_json(snap))["timing"]
+    assert tm["slowing"] is True and tm["conf_binding"] == "age"
+    assert tm["floor_mps"] == 0.25 and tm["move_cost"] == -3.2 and tm["still_cost"] is None
+    line = Monitor.line(snap)
+    assert "DRIVING(slowing)" in line and "conf 0.80 (age)" in line
+    # a timing message from before P3 (no such fields): not slowing, nothing named
+    m.on_timing(NS(speed_limiter=1, final_sequence=0), 10.1)
+    line = Monitor.line(m.snapshot(10.1))
+    assert "(slowing)" not in line and "conf 0.80 |" in line

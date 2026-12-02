@@ -440,6 +440,11 @@ TEST(MppiSolver, EverySampleCollidingGivesZeroSpeedAndTheBestSteering) {
   EXPECT_EQ(out.cmd.speed_cmd, 0.0);
   EXPECT_DOUBLE_EQ(out.collision_fraction, 1.0);
   EXPECT_TRUE(std::isfinite(out.cmd.steering_cmd));
+  // PLAN_PNP P3 diagnostics: no clean sample in either class
+  EXPECT_EQ(out.clean_move, 0);
+  EXPECT_EQ(out.clean_still, 0);
+  EXPECT_TRUE(std::isnan(out.best_move_cost));
+  EXPECT_TRUE(std::isnan(out.best_still_cost));
 }
 
 TEST(MppiSolver, TheBrakeSampleSavesTheCarWhenOnlyBrakingAvoidsTheWall) {
@@ -458,6 +463,14 @@ TEST(MppiSolver, TheBrakeSampleSavesTheCarWhenOnlyBrakingAvoidsTheWall) {
   EXPECT_FALSE(out.all_collide);
   EXPECT_GT(out.collision_fraction, 0.0);
   EXPECT_LT(out.cmd.speed_cmd, 0.2);  // it slows hard
+  // PLAN_PNP P3 diagnostics: the clean counts are the samples that did not collide, and the
+  // standing class won by its cost
+  EXPECT_EQ(out.clean_move + out.clean_still,
+            static_cast<int>(std::lround((1.0 - out.collision_fraction) * out.samples)));
+  ASSERT_GT(out.clean_still, 0);
+  if (out.clean_move > 0) {
+    EXPECT_LE(out.best_still_cost, out.best_move_cost + p.move_margin);
+  }
 }
 
 TEST(MppiSolver, SampleCountIsClampedAndReported) {

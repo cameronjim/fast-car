@@ -319,6 +319,14 @@ class MppiPlannerNode : public rclcpp::Node {
     lg.gap_reset_s = declare_double("gap_reset_s", lg.gap_reset_s, 0.0, 0.058,
                                     "Gap between ticks above which the speed ramp restarts from 0 "
                                     "(safety_node's watchdog trips at 60 ms), 0 is off (s).");
+    lg.stop_ramp_mps2 = declare_double(
+        "stop_ramp_mps2", lg.stop_ramp_mps2, 0.1, 20.0,
+        "While slowing (a plan under the speed floor with the wheels above it) the speed command "
+        "falls at this rate down to the floor (m/s^2).");
+    lg.blocked_hold_s = declare_double(
+        "blocked_hold_s", lg.blocked_hold_s, 0.0, 2.0,
+        "A plan under the speed floor is slowing, not BLOCKED, for up to this long while the wheel "
+        "speed is above the floor; 0 is BLOCKED at once (s).");
     lg.rate_limit_fraction =
         declare_double("rate_limit_fraction", lg.rate_limit_fraction, 0.05, 1.0,
                        "Share of the steering rate and acceleration limits the output may use.");
@@ -403,6 +411,9 @@ class MppiPlannerNode : public rclcpp::Node {
                        "Gated /drive speed 0 for this long while a positive speed is published: "
                        "nothing drivable, reason 4 (s).");
     RecoveryParams& rc = cfg.recovery;
+    rc.enabled = declare_bool("recovery_enabled", rc.enabled,
+                              "Reverse recovery when nothing is drivable; false never reverses "
+                              "(BLOCKED until a forward plan returns).");
     rc.recover_distance_m = declare_double("recover_distance_m", rc.recover_distance_m, 0.1, 1.0,
                                            "Length of the planned reverse arc (m).");
     rc.recover_speed_mps = declare_double("recover_speed_mps", rc.recover_speed_mps, 0.1, 0.6,
@@ -1083,6 +1094,13 @@ class MppiPlannerNode : public rclcpp::Node {
       m.cost_terms.assign(out.cost_terms.begin(), out.cost_terms.end());
     }
     m.speed_limiter = static_cast<uint8_t>(out.speed_limiter);
+    m.best_move_cost = static_cast<float>(out.best_move_cost);
+    m.best_still_cost = static_cast<float>(out.best_still_cost);
+    m.clean_move_samples = static_cast<uint16_t>(std::clamp(out.clean_move, 0, 65535));
+    m.clean_still_samples = static_cast<uint16_t>(std::clamp(out.clean_still, 0, 65535));
+    m.speed_floor_mps = static_cast<float>(out.speed_floor_mps);
+    m.confidence_binding = static_cast<uint8_t>(out.confidence_binding);
+    m.slowing = out.slowing;
     timing_pub_->publish(m);
     if (published) {
       echo_[static_cast<std::size_t>(echo_head_)] = EchoEntry{cycle_, speed, steering};

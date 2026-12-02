@@ -5,6 +5,7 @@
 #define RACER_PLANNER_MPPI_HPP_
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "racer_planner/distance_field.hpp"
@@ -225,6 +226,13 @@ struct SolveOutput {
   bool unchecked_final_collided = false;
   CostBreakdown final_cost;
   SpeedLimiter speed_limiter = SpeedLimiter::kNone;
+  // The stand or move choice (PLAN_PNP P3 diagnostics): the lowest cost among the collision free
+  // samples that move and among those that stand (NaN when the class has no clean sample, and both
+  // NaN when every sample collided), and the number of collision free samples in each class.
+  double best_move_cost = std::numeric_limits<double>::quiet_NaN();
+  double best_still_cost = std::numeric_limits<double>::quiet_NaN();
+  int clean_move = 0;
+  int clean_still = 0;
 };
 
 // The terms of a CostBreakdown in the order of PlannerTiming.cost_terms.

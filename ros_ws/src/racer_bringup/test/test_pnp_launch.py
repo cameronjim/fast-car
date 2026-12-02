@@ -1508,6 +1508,7 @@ def test_profile_lean_sets_its_defaults() -> None:
     assert float(c["lap_rate_hz"]) == 30.0
     assert (float(c["lap_length_ratio_min"]), float(c["lap_length_ratio_max"])) == (0.75, 1.5)
     assert float(c["v_lap1_mps"]) == 0.5 and float(c["v_max_mps"]) == 1.3
+    assert c["recovery_enabled"] == "false"  # P3: no automatic reverse
     # not part of the profile: rt_sched stays a launch argument, the P4 lap values are not here
     assert c["rt_sched"] == "off" and c["dv1_variant"] == "registered"
     assert c["deskew"] == "false" and c["lap_shadow"] == "" and c["monitor"] == "true"
@@ -1532,10 +1533,32 @@ def test_profile_lean_builds_d_v0_with_no_learned_switch(monkeypatch, tmp_path) 
     assert "dynamics_fast_mlp" not in q and "dynamics_adaptation" not in q
     assert q["use_lap_guidance"] is True and q["v_max_mps"] == 1.3
     assert q["v_no_guidance_mps"] == 0.5
+    assert q["recovery_enabled"] is False
     assert p["lap_mode"] == "v0" and p["lap_source"] == "camera"
     assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
     for k in m.DV1_VARIANTS["K6"][1]:
         assert k not in q, k
+
+
+# recovery_enabled (PLAN_PNP P3): on by default without a parameter, lean turns it off.
+def test_recovery_enabled_default_passes_nothing_and_false_turns_it_off(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    assert _declared_context("none").launch_configurations["recovery_enabled"] == "true"
+    assert _declared_context("prototype").launch_configurations["recovery_enabled"] == "true"
+    q = _flat_params(_planner_of(m._make_actions(_context())))
+    assert "recovery_enabled" not in q
+    q = _flat_params(_planner_of(m._make_actions(_context(recovery_enabled="false"))))
+    assert q["recovery_enabled"] is False
+    c = _declared_context("lean", recovery_enabled="true").launch_configurations
+    assert c["recovery_enabled"] == "true"  # an explicit argument wins over the profile
+
+
+def test_recovery_enabled_refuses_a_bad_value(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    with pytest.raises(RuntimeError):
+        m._make_actions(_context(recovery_enabled="yes"))
 
 
 # monitor (PLAN_PNP P1): on by default, a view only.

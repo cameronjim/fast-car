@@ -120,6 +120,7 @@ def test_argument_defaults() -> None:
         "shadow_perception_bundle": "",
         "rt_sched": "off",
         "dynamics_adaptation": "false",
+        "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",
         "dynamics_mlp_float32": "false",
         "driving_reference": "false",
@@ -132,6 +133,7 @@ def test_argument_defaults() -> None:
     assert declared["rt_sched"].choices == ["off", "on"]
     assert declared["deskew"].choices == ["true", "false"]
     assert declared["dynamics_adaptation"].choices == ["true", "false"]
+    assert declared["recovery_enabled"].choices == ["true", "false"]
     assert declared["dynamics_fast_mlp"].choices == ["true", "false"]
     assert declared["dynamics_mlp_float32"].choices == ["true", "false"]
     assert declared["backend"].choices == ["net", "geometric"]

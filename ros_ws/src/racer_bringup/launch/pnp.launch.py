@@ -64,20 +64,28 @@ Prototype switch (owner decision 29, default off):
   in single precision, about 1e-7 relative from the double pass, checked against the bundle's
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
   time on the Jetson is over budget. No effect on a bundle without a learned block. With false the
-  planner gets no extra parameter and runs bit for bit as before. Not part of any profile.
+  planner gets no extra parameter and runs bit for bit as before. `profile:=prototype` sets true.
 
 Prototype profile (owner decision 29, default none):
 
 * `profile:=prototype` turns every learned part on together as development runs: `backend:=net`
   with trackperc-v2, dyn-v0.7p with `dynamics_fast_mlp:=true` (`dynamics_adaptation` stays false),
   `lap_mode:=v1` with `dv1_variant:=K6`, `lap_source:=camera` and the session 2 lap settings
-  (`lap_rate_hz` 30, ratio 0.75 / 1.5, `v_lap1_mps` 0.5, `v_max_mps` 1.3). It only changes the
-  DEFAULTS of those arguments (PROFILES below); any argument given on the command line wins.
-  `profile:=none` (default) changes nothing. `rt_sched` is not part of it.
+  (`lap_rate_hz` 30, ratio 0.75 / 1.5, `v_max_mps` 1.3) and, PLAN_PNP P4 and owner decision 45,
+  `v_lap1_mps` 0.9, `v_cap_step_mps` 0.2, `recovery_enabled:=false`, `reset_on_brake:=false` and
+  `dynamics_mlp_float32:=true`. It only changes the DEFAULTS of those arguments (PROFILES below);
+  any argument given on the command line wins. `profile:=none` (default) changes nothing.
+  `rt_sched` is not part of it (owner decision 45 runs it with `rt_sched:=on`; the app sends it).
 * `profile:=lean` (PLAN_PNP P1) is the stack of run 4 on 2026-11-30 with D v0: `backend:=net` with
   trackperc-v2, dyn-v0.1 (`dynamics_fast_mlp` and `dynamics_adaptation` false), `lap_mode:=v0`,
   `lap_source:=camera` and the same session 2 lap settings. Same mechanism; `rt_sched` stays a
-  launch argument. PLAN_PNP P3 adds `recovery_enabled:=false` to it: no automatic reverse.
+  launch argument. PLAN_PNP P3 adds `recovery_enabled:=false` to it: no automatic reverse. PLAN_PNP
+  P4 sets `v_lap1_mps` 0.9 and `v_cap_step_mps` 0.2.
+* `v_cap_step_mps` (default empty: the lap node's own 0.1, PLAN_PNP P4): the D v0 cap change per
+  clean lap. Empty passes nothing.
+* `reset_on_brake` (default false, PLAN_PNP P4): with a D v1 variant that resets on a change, an
+  obstacle brake where the bound was above the lap-1 cap also drops the stored laps. false passes
+  nothing (the lap node's default is false); the two closure resets are unchanged.
 * `recovery_enabled` (default true, PLAN_PNP P3): false passes the planner's `recovery_enabled`
   false, so it never reverses and stays BLOCKED until a forward plan returns. With true the
   planner gets no extra parameter.
@@ -156,7 +164,9 @@ _RT_SCHED_FILE = Path(__file__).resolve().with_name("rt_sched.py")
 # profile:=prototype (decision 29): the defaults of the arguments below, nothing else. D v1 K6 (decision 40) replaces K3s
 # (decision 36): on the prototype stack it had 0 TTC warnings where K3s had 34, about 6 percent slower on laps 8-10
 # (docs/notes/pnp-dv1-k4-dev-2026-11.md); B12 stays "unsafe in sim". It runs capped (v_max_mps) with the owner on the
-# kill switch; fallbacks dv1_variant:=K3s, then lap_mode:=v0.
+# kill switch; fallbacks dv1_variant:=K3s, then lap_mode:=v0. Owner decision 45 makes it the car default with rt_sched:=on
+# (rt_sched stays a launch argument, P1 design); PLAN_PNP P4 adds lap 1 at 0.9, step 0.2, no automatic reverse, no reset
+# on a brake and the float32 MLP (with dynamics_fast_mlp).
 PROFILE_NONE = "none"
 PROFILES: dict[str, dict[str, str]] = {
     PROFILE_NONE: {},
@@ -174,12 +184,16 @@ PROFILES: dict[str, dict[str, str]] = {
         "lap_rate_hz": "30.0",
         "lap_length_ratio_min": "0.75",
         "lap_length_ratio_max": "1.5",
-        "v_lap1_mps": "0.5",
+        "v_lap1_mps": "0.9",
+        "v_cap_step_mps": "0.2",
         "v_max_mps": "1.3",
+        "recovery_enabled": "false",
+        "reset_on_brake": "false",
+        "dynamics_mlp_float32": "true",
     },
     # profile:=lean (PLAN_PNP P1, owner decisions 41 to 44): the stack of run 4 on 2026-11-30 with D v0 from 2026-11-23:
     # net perception v2, dyn-v0.1 (no learned block, so dynamics_fast_mlp has nothing to do), no adaptation, lap memory
-    # v0 on the camera source with the session 2 lap settings. The P4 lap values (lap 1 at 0.9, step 0.2) are not here.
+    # v0 on the camera source with the session 2 lap settings. P4 (owner decision 43): lap 1 at 0.9, step 0.2.
     # P3: no automatic reverse (4 reverses and an exhaustion in run 1 of 2026-11-30, none useful).
     "lean": {
         "backend": "net",
@@ -194,7 +208,8 @@ PROFILES: dict[str, dict[str, str]] = {
         "lap_rate_hz": "30.0",
         "lap_length_ratio_min": "0.75",
         "lap_length_ratio_max": "1.5",
-        "v_lap1_mps": "0.5",
+        "v_lap1_mps": "0.9",
+        "v_cap_step_mps": "0.2",
         "v_max_mps": "1.3",
         "recovery_enabled": "false",
     },
@@ -547,10 +562,11 @@ _DV1_COMMON_LAP = {
 }
 #: K3s values, chosen on development cases only (docs/notes/pnp-dv1-k3s-dev-2026-11.md): the
 #: planner's gate aware cost weight (default 3.0) and TTC margin (default 1.1, times the gate's
-#: warning time), and how many laps a TTC warning zone holds (100: the rest of a run).
+#: warning time), and how many laps a TTC warning zone holds.
 K3S_W_GATE = 9.0
 K3S_GATE_TTC_MARGIN = 1.3
-K3S_TTC_ZONE_LAPS = 100
+#: PLAN_PNP P4: 2 laps for every K variant (was 100, the rest of a run).
+K3S_TTC_ZONE_LAPS = 2
 #: K4 values, chosen on development cases only (docs/notes/pnp-dv1-k4-dev-2026-11.md): K3s's lap
 #: node parts (TTC warning zones, bound hold) with the planner's gate barrier in place of K3s's
 #: heavier soft gate cost (w_gate and gate_ttc_margin stay at the planner defaults).
@@ -648,6 +664,24 @@ DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
         },
     ),
 }
+
+
+V_CAP_STEP_ARG = "v_cap_step_mps"
+RESET_ON_BRAKE_ARG = "reset_on_brake"
+
+
+def lap_step_parameters(v_cap_step: str, reset_on_brake: str) -> dict:
+    """PLAN_PNP P4 lap node parameters: `v_cap_step_mps` (empty passes nothing, the node default)
+    and `reset_on_brake` (false passes nothing, the node default is false)."""
+    out: dict = {}
+    if v_cap_step:
+        step = float(v_cap_step)
+        if not (math.isfinite(step) and 0.01 <= step <= 1.0):
+            raise RuntimeError(f"pnp.launch.py: v_cap_step_mps must be in [0.01, 1.0], got {step}")
+        out["v_cap_step_mps"] = step
+    if _bool(reset_on_brake, RESET_ON_BRAKE_ARG):
+        out["reset_on_brake"] = True
+    return out
 
 
 def dv1_variant_parameters(variant: str, lap_mode: str) -> tuple[dict, dict]:
@@ -1095,6 +1129,12 @@ def _make_actions(context: LaunchContext) -> list:
         dv1_lap, dv1_planner = dv1_variant_parameters(variant.strip(), arg("lap_mode"))
         lap_params.update(dv1_lap)
         planner_params.update(dv1_planner)
+        lap_params.update(
+            lap_step_parameters(
+                LaunchConfiguration(V_CAP_STEP_ARG, default="").perform(context).strip(),
+                LaunchConfiguration(RESET_ON_BRAKE_ARG, default="false").perform(context).strip(),
+            )
+        )
         if dv1_lap or dv1_planner:
             log.append(f"D v1 variant {variant}: lap {dv1_lap} planner {dv1_planner}")
         if arg("lap_mode") == "observe":
@@ -1257,10 +1297,11 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "prototype: the defaults of every learned part together (net perception with "
                     "trackperc-v2, dyn-v0.7p with dynamics_fast_mlp, lap_mode v1 K6 on the camera "
-                    "source, the session 2 lap settings, v_max_mps 1.3); development runs "
-                    "(owner decision 29). lean: net perception trackperc-v2, dyn-v0.1, no "
-                    "adaptation, lap_mode v0 on the camera source, the session 2 lap settings, "
-                    "v_max_mps 1.3 (PLAN_PNP P1). An argument given explicitly overrides it. none "
+                    "source, the session 2 lap settings, v_max_mps 1.3, lap 1 at 0.9, step 0.2, "
+                    "no recovery, float32 MLP); the car default with rt_sched:=on (owner decision "
+                    "45). lean: net perception trackperc-v2, dyn-v0.1, no adaptation, lap_mode v0 "
+                    "on the camera source, the session 2 lap settings, v_max_mps 1.3, lap 1 at "
+                    "0.9, step 0.2 (PLAN_PNP P1, P4). An argument given explicitly overrides it. none "
                     "(default): nothing changes."
                 ),
             ),
@@ -1308,6 +1349,25 @@ def generate_launch_description() -> LaunchDescription:
                     "Cap of lap 1 in m/s: the lap memory's start cap and the planner's "
                     "v_no_guidance_mps. Empty: equal to v_max_mps. Refused above v_max_mps "
                     "with lap_memory:=true."
+                ),
+            ),
+            DeclareLaunchArgument(
+                V_CAP_STEP_ARG,
+                default_value=_ProfileDefault(V_CAP_STEP_ARG, ""),
+                description=(
+                    "PLAN_PNP P4: the lap memory's cap change per clean lap (D v0), m/s, in "
+                    "[0.01, 1.0]. Empty (default): the lap node's own value. profile:=lean and "
+                    "profile:=prototype set 0.2."
+                ),
+            ),
+            DeclareLaunchArgument(
+                RESET_ON_BRAKE_ARG,
+                default_value=_ProfileDefault(RESET_ON_BRAKE_ARG, "false"),
+                choices=["true", "false"],
+                description=(
+                    "PLAN_PNP P4. true: with a D v1 variant that resets on a change, an obstacle "
+                    "brake where the bound was above the lap-1 cap drops the stored laps. false "
+                    "(default): it does not; the two closure resets stay."
                 ),
             ),
             DeclareLaunchArgument(
@@ -1473,7 +1533,7 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "PLAN_PNP P3. false: the planner never reverses (no automatic recovery); it "
                     "stays BLOCKED until a forward plan returns. true (default): the planner is "
-                    "unchanged. profile:=lean sets false."
+                    "unchanged. profile:=lean and profile:=prototype set false."
                 ),
             ),
             DeclareLaunchArgument(
@@ -1504,13 +1564,14 @@ def generate_launch_description() -> LaunchDescription:
             ),
             DeclareLaunchArgument(
                 MLP_FLOAT32_PARAM,
-                default_value="false",
+                default_value=_ProfileDefault(MLP_FLOAT32_PARAM, "false"),
                 choices=["true", "false"],
                 description=(
                     "true: the planner evaluates the dynamics bundle's learned MLP in single "
                     "precision (about 1e-7 relative from the double pass, golden rollouts checked "
                     "at load), for a bundle with a residual such as dyn-v0.7p. Combines with "
-                    "dynamics_fast_mlp. false (default): the planner is unchanged."
+                    "dynamics_fast_mlp. false (default): the planner is unchanged. "
+                    "profile:=prototype sets true."
                 ),
             ),
             DeclareLaunchArgument(

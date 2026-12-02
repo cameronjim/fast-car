@@ -69,6 +69,8 @@ class PnpPrefs(_Strict):
     rt_sched: bool = False
     # PLAN_PNP P3: true sends recovery_enabled:=false (no automatic reverse; the Lean preset).
     recovery_off: bool = False
+    # PLAN_PNP P4: the lap memory's cap step per clean lap; None: not sent (the node's 0.1).
+    v_cap_step_mps: float | None = Field(default=None, ge=0.01, le=1.0)
 
 
 class TrackerPrefs(_Strict):

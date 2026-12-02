@@ -816,3 +816,21 @@ def test_recovery_off_sends_recovery_enabled_false_only_when_on_and_only_if_decl
         build(lap(recovery_off=True), launch=DECL_RATE)
     assert Prefs().pnp.recovery_off is False
     assert Prefs.model_validate({"pnp": {"recovery_off": True}}).pnp.recovery_off
+
+
+# -- PLAN_PNP P4: the lap memory's cap step (the Lean and Prototype presets) ------------------------
+
+
+def test_cap_step_is_sent_only_when_set_and_only_if_declared():
+    assert "v_cap_step_mps" in REAL
+    assert "v_cap_step_mps" not in build(lap(), launch=REAL)
+    assert " v_cap_step_mps:=0.20 " in build(lap(lap_memory=True, v_cap_step_mps=0.2), launch=REAL)
+    with pytest.raises(cmd.CommandError, match="must be a number"):
+        build(lap(lap_memory=True, v_cap_step_mps="0.2"), launch=REAL)
+    for bad in (0.0, 1.5):
+        with pytest.raises(cmd.CommandError, match="between"):
+            build(lap(lap_memory=True, v_cap_step_mps=bad), launch=REAL)
+    with pytest.raises(cmd.CommandError, match="v_cap_step_mps is not available"):
+        build(lap(lap_memory=True, v_cap_step_mps=0.2), launch=DECL_RATE)
+    assert Prefs().pnp.v_cap_step_mps is None
+    assert Prefs.model_validate({"pnp": {"v_cap_step_mps": 0.2}}).pnp.v_cap_step_mps == 0.2

@@ -301,6 +301,9 @@ export class DemoCar {
     }
     const cap = b.pnp_v_lap1_mps;
     if (cap !== undefined && (typeof cap !== "number" || !Number.isFinite(cap))) return "pnp lap 1 cap must be a number";
+    const step = b.pnp_v_cap_step_mps;
+    if (step !== undefined && (typeof step !== "number" || !Number.isFinite(step))) return "pnp cap step must be a number";
+    if (typeof step === "number" && !(step >= 0.01 && step <= 1.0)) return "pnp cap step must be between 0.01 and 1.0 m/s";
     const mode = b.pnp_lap_mode ?? "v0";
     if (!["v0", "v1", "observe"].includes(String(mode))) return "pnp lap mode must be one of ['v0', 'v1', 'observe']";
     const source = b.pnp_lap_source ?? "start_scan";

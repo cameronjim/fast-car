@@ -41,6 +41,7 @@ export const DEFAULT_PREFS: Prefs = {
     dynamics_adaptation: false,
     rt_sched: false,
     recovery_off: false,
+    v_cap_step_mps: null,
   },
   tracker: { raceline: "" },
 };
@@ -77,6 +78,7 @@ export function gapErrors(g: Prefs["gap_follow"], bounds: SpeedBounds | undefine
 export type PnpField =
   | "v_max_mps"
   | "v_lap1_mps"
+  | "v_cap_step_mps"
   | "lap_mode"
   | "lap_source"
   | "require_lap_counter"
@@ -88,15 +90,19 @@ export type PnpField =
 export const DV1_VARIANTS = ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6"] as const;
 
 /**
- * The Prototype preset (owner decision 29): every learned part together, as development runs. The
- * same defaults as `profile:=prototype` of pnp.launch.py. D v1 K6 (decision 40) replaces K3s (0 TTC warnings on the prototype stack where K3s warned); it
- * runs under the speed cap with the owner on the kill switch.
+ * The Prototype preset (owner decision 29): every learned part together. The same defaults as
+ * `profile:=prototype` of pnp.launch.py (prefs.test.ts checks them against the launch file). D v1
+ * K6 (decision 40) replaces K3s (0 TTC warnings on the prototype stack where K3s warned). Owner
+ * decision 45 makes it the car default with RT scheduling on; PLAN_PNP P4 adds lap 1 at 0.9, cap
+ * step 0.2, the float32 MLP and no automatic reverse. It runs under the speed cap with the owner on
+ * the kill switch.
  */
 export const PROTOTYPE = {
   perception: "trackperc-v2-2026-11-14",
   dynamics: "dyn-v0.7p-2026-11-24",
   v_max_mps: 1.3,
-  v_lap1_mps: 0.5,
+  v_lap1_mps: 0.9,
+  v_cap_step_mps: 0.2,
   lap_rate_hz: 30,
 } as const;
 
@@ -125,6 +131,7 @@ export function prototypePatch(options: Options | null): Partial<Prefs["pnp"]> {
     dynamics: PROTOTYPE.dynamics,
     v_max_mps: Math.min(PROTOTYPE.v_max_mps, limit.max),
     v_lap1_mps: PROTOTYPE.v_lap1_mps,
+    v_cap_step_mps: PROTOTYPE.v_cap_step_mps,
     lap_memory: true,
     lap_mode: "v1",
     lap_source: "camera",
@@ -135,11 +142,11 @@ export function prototypePatch(options: Options | null): Partial<Prefs["pnp"]> {
     lap_length_ratio_max: RATIO_BAND.max,
     dv1_variant: "K6",
     dynamics_fast_mlp: true,
-    dynamics_mlp_float32: false,
+    dynamics_mlp_float32: true,
     driving_reference: false,
     dynamics_adaptation: false,
-    rt_sched: false,
-    recovery_off: false,
+    rt_sched: true,
+    recovery_off: true,
   };
 }
 
@@ -153,7 +160,8 @@ export const LEAN = {
   perception: "trackperc-v2-2026-11-14",
   dynamics: "dyn-v0.1-2026-11-12",
   v_max_mps: 1.3,
-  v_lap1_mps: 0.5,
+  v_lap1_mps: 0.9,
+  v_cap_step_mps: 0.2,
   lap_rate_hz: 30,
 } as const;
 
@@ -166,6 +174,7 @@ export function leanPatch(options: Options | null): Partial<Prefs["pnp"]> {
     dynamics: LEAN.dynamics,
     v_max_mps: Math.min(LEAN.v_max_mps, limit.max),
     v_lap1_mps: LEAN.v_lap1_mps,
+    v_cap_step_mps: LEAN.v_cap_step_mps,
     lap_memory: true,
     lap_mode: "v0",
     lap_source: "camera",
@@ -243,6 +252,9 @@ export function pnpSpeedLimit(
   return { min, max: top, bundle: "" };
 }
 
+/** pnp.launch.py v_cap_step_mps range (PLAN_PNP P4), the agent's PNP_CAP_STEP_RANGE. */
+export const CAP_STEP_RANGE = [0.01, 1.0] as const;
+
 /** The cap as the agent sends it (two decimals), so 1.304 counts as 1.30. */
 const asSent = (v: number) => Number(v.toFixed(2));
 
@@ -279,6 +291,10 @@ export function pnpErrors(p: Prefs["pnp"], options: Options | null): FieldErrors
     } else if (cap > p.v_max_mps) {
       e.v_lap1_mps = "pnp lap 1 cap cannot exceed the speed cap";
     }
+  }
+  const step = p.v_cap_step_mps;
+  if (step !== null && (!Number.isFinite(step) || step < CAP_STEP_RANGE[0] || step > CAP_STEP_RANGE[1])) {
+    e.v_cap_step_mps = `pnp cap step must be between ${CAP_STEP_RANGE[0]} and ${CAP_STEP_RANGE[1]} m/s`;
   }
   if (p.require_lap_counter && !p.lap_counter) {
     e.require_lap_counter = "require lap counter needs the lap counter on";
@@ -366,6 +382,7 @@ export function pnpBody(p: Prefs, options: Options | null) {
     pnp_params: selectedParamsFile(n.params_file, pnp?.params_files),
     pnp_v_max_mps: n.v_max_mps,
     pnp_v_lap1_mps: on && n.v_lap1_mps !== null ? n.v_lap1_mps : undefined,
+    pnp_v_cap_step_mps: on && n.lap_mode !== "observe" && n.v_cap_step_mps !== null ? n.v_cap_step_mps : undefined,
     pnp_lap_memory: on ? true : undefined,
     pnp_lap_mode: on && n.lap_mode !== "v0" ? n.lap_mode : undefined,
     pnp_lap_source: on && n.lap_source !== "start_scan" ? n.lap_source : undefined,
@@ -437,6 +454,7 @@ export function pnpSummary(p: Prefs, options: Options | null = null): string {
   } else {
     const label = LAP_CHOICES.find((c) => c.id === choice)?.label ?? choice;
     parts.push(`${label} from ${(n.v_lap1_mps ?? n.v_max_mps).toFixed(2)}`);
+    if (n.lap_mode !== "observe" && n.v_cap_step_mps !== null) parts.push(`step ${n.v_cap_step_mps.toFixed(2)}`);
     if (n.lap_source !== "start_scan") parts.push(`source ${n.lap_source}`);
     if (n.lap_mode === "v1" && n.dv1_variant !== "registered") parts.push(`variant ${n.dv1_variant}`);
     if (ratioSent(n)) parts.push(`length ${n.lap_length_ratio_min} to ${n.lap_length_ratio_max} x reference`);

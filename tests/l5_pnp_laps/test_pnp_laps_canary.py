@@ -427,10 +427,18 @@ def test_a_dropped_truth_crossing_makes_the_merged_lap_doubtful_and_the_cap_does
     assert [d["lap"] for d in doubtful] == [2]
     assert {"length", "heading"} <= set(doubtful[0]["reasons"])
     assert status["missed_gate_laps"] == [2]
-    assert system[1]["lap_time_s"] > 1.7 * system[0]["lap_time_s"]  # the merged lap
+    # the merged lap is two laps of wheel distance (by length: since PLAN_PNP P4 it is driven at
+    # its held cap, faster than lap 1, so its time is no longer about twice lap 1's)
+    assert system[1]["length_m"] > 1.7 * system[0]["length_m"]
+    series = result["guidance_cap_series"]
+    # PLAN_PNP P4: through the missed crossing the cap holds at the merged lap's cap, it never
+    # falls to the lap-1 cap mid lap (N1 in VERIFY_PNP)
+    t0, t1 = system[0]["t_cross_s"] + 0.5, system[1]["t_cross_s"] - 0.1
+    standing = [c for t, c in series if t <= t0][-1:]  # the cap in force when the window opens
+    during = standing + [c for t, c in series if t0 < t < t1]
+    assert during and min(during) >= system[1]["cap_mps"] - 1e-6, (during, system[1])
     # the cap handed out after the doubtful lap closed is not above the cap it was driven at: the
     # standing guidance cap half a second after its crossing, from the series of change points
-    series = result["guidance_cap_series"]
     after = [c for t, c in series if t <= system[1]["t_cross_s"] + 0.5]
     assert after, series
     assert after[-1] <= system[1]["cap_mps"] + 1e-6, (after[-1], system[1]["cap_mps"])

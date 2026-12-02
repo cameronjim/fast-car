@@ -87,6 +87,7 @@ class DriveBody(Body):
     pnp_driving_reference: Any = False
     pnp_dynamics_adaptation: Any = False
     pnp_recovery_off: Any = False
+    pnp_v_cap_step_mps: Any = None
     pnp_rt_sched: Any = False
     max_speed_mps: float | None = None
     min_speed_mps: float | None = None

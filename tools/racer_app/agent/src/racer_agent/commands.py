@@ -530,6 +530,8 @@ class PnpLap:
     rt_sched: object = False
     # PLAN_PNP P3: true sends recovery_enabled:=false (the planner never reverses).
     recovery_off: object = False
+    # PLAN_PNP P4: the lap memory's cap step per clean lap (D v0); None: not sent.
+    v_cap_step_mps: object = None
 
 
 def parse_launch_declarations(text: str) -> dict[str, tuple[str, ...] | None]:
@@ -598,6 +600,10 @@ def _string_seq(node: ast.AST, consts: dict[str, tuple[str, ...]]) -> tuple[str,
     return None
 
 
+#: pnp.launch.py v_cap_step_mps range (PLAN_PNP P4), m/s.
+PNP_CAP_STEP_RANGE = (0.01, 1.0)
+
+
 def _is_number(v: object) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -621,6 +627,8 @@ def _pnp_lap_args(
             raise CommandError(f"{name} must be true or false")
     if lap.v_lap1_mps is not None and not _is_number(lap.v_lap1_mps):
         raise CommandError("pnp lap 1 cap must be a number")
+    if lap.v_cap_step_mps is not None and not _is_number(lap.v_cap_step_mps):
+        raise CommandError("pnp cap step must be a number")
     if not isinstance(lap.lap_mode, str) or lap.lap_mode not in PNP_LAP_MODES:
         raise CommandError(f"pnp lap mode must be one of {list(PNP_LAP_MODES)}")
     if not isinstance(lap.lap_source, str) or lap.lap_source not in PNP_LAP_SOURCES:
@@ -674,6 +682,11 @@ def _pnp_lap_args(
             raise CommandError(f"pnp lap 1 cap must be between {low} and {high} m/s")
         if float(lap.v_lap1_mps) > float(v_max_mps):
             raise CommandError("pnp lap 1 cap cannot exceed the speed cap")
+    if lap.v_cap_step_mps is not None:
+        # only read by the lap node, so harmless (and sent as asked) with lap memory off
+        low, high = PNP_CAP_STEP_RANGE
+        if not (low <= float(lap.v_cap_step_mps) <= high):  # type: ignore[arg-type]
+            raise CommandError(f"pnp cap step must be between {low} and {high} m/s")
     if lap.require_lap_counter and not lap.lap_counter:
         raise CommandError("require lap counter needs the lap counter on")
 
@@ -686,6 +699,8 @@ def _pnp_lap_args(
     used: list[tuple[str, str, str | None]] = []  # launch argument, value, choice to check
     if lap.v_lap1_mps is not None:
         used.append(("v_lap1_mps", f"{float(lap.v_lap1_mps):.2f}", None))
+    if lap.v_cap_step_mps is not None:
+        used.append(("v_cap_step_mps", f"{float(lap.v_cap_step_mps):.2f}", None))  # type: ignore[arg-type]
     if memory:
         used.append(("lap_memory", "true", None))
     if mode != "v0":

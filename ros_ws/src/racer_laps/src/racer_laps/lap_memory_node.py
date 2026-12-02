@@ -293,8 +293,18 @@ class LapMemoryNode(Node):
                 ParameterDescriptor(
                     description="Drop the stored laps and return to the lap-1 cap when the lap "
                     "length leaves its band twice running, a crossing is missed or doubtful "
-                    "twice running, an obstacle brake hits where the bound was above the lap-1 "
-                    "cap, or on the ~/reset_memory service (std_srvs/Trigger)."
+                    "twice running, (with reset_on_brake) an obstacle brake hits where the bound "
+                    "was above the lap-1 cap, or on the ~/reset_memory service (std_srvs/Trigger)."
+                ),
+            ).value
+        )
+        reset_on_brake = bool(
+            self.declare_parameter(
+                "reset_on_brake",
+                _DEFAULTS.reset_on_brake,
+                ParameterDescriptor(
+                    description="reset_on_change: also reset on an obstacle brake where the bound "
+                    "was above the lap-1 cap. Default false (PLAN_PNP P4)."
                 ),
             ).value
         )
@@ -596,6 +606,7 @@ class LapMemoryNode(Node):
             station_uncertainty_rate=float(unc_rate),
             station_uncertainty_cap_m=float(unc_cap),
             reset_on_change=reset_on_change,
+            reset_on_brake=reset_on_brake,
             reset_length_share=float(reset_share),
             zone_floor_mode=zone_floor_mode,
             bound_hold_after_doubtful=bound_hold,

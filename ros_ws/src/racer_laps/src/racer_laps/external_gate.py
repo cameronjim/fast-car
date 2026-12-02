@@ -24,7 +24,7 @@ constants in `evaluation/prereg/pnp-v0.5-laps-camera.yaml` `source_rule`, frozen
   clean, not stored, one cap step down, two clean laps to rise). It never enters the reference
   length.
 * With no crossing past the reference length plus its band, or with a silent source, the station is
-  uncertain until the next crossing and the engine hands out the lap-1 cap. Nothing invents a lap
+  uncertain until the next crossing and the engine holds the cap (no rise). Nothing invents a lap
   and nothing closes a lap by odometry alone.
 
 Numpy and the standard library only.

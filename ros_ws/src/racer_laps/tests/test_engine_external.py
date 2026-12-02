@@ -248,26 +248,28 @@ def test_no_doubtful_lap_is_stored_or_raises_the_cap_with_any_pattern() -> None:
     assert [d["lap"] for d in rig.mem.gate.doubtful] == [3]  # type: ignore[union-attr]
 
 
-# -- overdue and a dead source: the lap-1 cap ---------------------------------------------------------
+# -- overdue and a dead source: the cap holds (PLAN_PNP P4) -----------------------------------------
 
 
-def test_while_overdue_the_guidance_cap_is_the_lap_one_cap() -> None:
+def test_while_overdue_the_guidance_cap_holds() -> None:
     rig = EngineRig()
     rig.laps(3)
     assert rig.mem.guidance().v_cap_mps == pytest.approx(0.8)
     rig.drive_until(3 * LAP_M + LAP_M + 0.3)  # inside the band: still 0.8
     assert rig.mem.guidance().v_cap_mps == pytest.approx(0.8)
     rig.drive_until(3 * LAP_M + LAP_M + 0.7)  # past reference plus band: overdue
-    assert rig.mem.guidance().v_cap_mps == CAP0
+    # the cap of the lap in progress, not the lap-1 cap (N1 in VERIFY_PNP)
+    assert rig.mem.guidance().v_cap_mps == pytest.approx(0.8)
     assert rig.mem.status()["station_uncertain"] is True
-    # the cap stays down until the next crossing; a length-only doubtful lap with a clean drive
-    # then holds the schedule (owner decision 24)
+    rig.drive_until(3 * LAP_M + LAP_M + 2.0)
+    assert rig.mem.guidance().v_cap_mps == pytest.approx(0.8)
+    # a length-only doubtful lap with a clean drive then holds the schedule (owner decision 24)
     r = rig.event(4 * LAP_M + 1.0, 4)  # a long lap: doubtful by length
     assert r is not None and r.missed_gate
     assert rig.mem.guidance().v_cap_mps == pytest.approx(0.8)
 
 
-def test_a_dead_source_leaves_the_car_at_the_lap_one_cap() -> None:
+def test_a_dead_source_holds_the_cap() -> None:
     rig = EngineRig(status_period_s=None)
     rig.mem.on_lap_source_status(0.0, "running", 0, 1.0)
     rig.laps(2)  # status silent: these laps are doubtful (alive), caps never rise
@@ -277,9 +279,10 @@ def test_a_dead_source_leaves_the_car_at_the_lap_one_cap() -> None:
     assert rig2.mem.guidance().v_cap_mps == pytest.approx(0.8)
     rig2.status_period_s = None  # the camera dies
     rig2.drive_until(rig2.t + 3.5)
-    assert rig2.mem.guidance().v_cap_mps == CAP0
+    assert rig2.mem.status()["station_uncertain"] is True
+    assert rig2.mem.guidance().v_cap_mps == pytest.approx(0.8)  # held, not the lap-1 cap
     rig2.mem.on_lap_source_status(rig2.t, "running", 0, 1.0)  # it returns: still latched
-    assert rig2.mem.guidance().v_cap_mps == CAP0
+    assert rig2.mem.guidance().v_cap_mps == pytest.approx(0.8)
 
 
 # -- observe ------------------------------------------------------------------------------------------

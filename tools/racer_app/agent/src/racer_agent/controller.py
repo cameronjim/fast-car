@@ -117,6 +117,8 @@ def _describe_laps(params: dict[str, Any]) -> str:
         text += f" lap_mode={lap['mode']} lap_source={lap['source']}"
         if lap["v_lap1_mps"] is not None:
             text += f" v_lap1={lap['v_lap1_mps']:.2f}"
+        if lap.get("v_cap_step_mps") is not None:
+            text += f" v_cap_step={lap['v_cap_step_mps']:.2f}"
     text += f" lap_counter={'on' if lap['counter'] else 'off'}"
     if lap["require_counter"]:
         text += " require_lap_counter"
@@ -1043,6 +1045,7 @@ class Controller:
         pnp_dynamics_adaptation: Any = False,
         pnp_rt_sched: Any = False,
         pnp_recovery_off: Any = False,
+        pnp_v_cap_step_mps: Any = None,
         max_speed_mps: float | None = None,
         min_speed_mps: float | None = None,
         a_lat_max_mps2: float | None = None,
@@ -1105,6 +1108,7 @@ class Controller:
                         pnp_dynamics_adaptation,
                         pnp_rt_sched,
                         pnp_recovery_off,
+                        pnp_v_cap_step_mps,
                     ),
                 )
                 params.update(resolved)
@@ -1405,6 +1409,7 @@ class Controller:
             *rest,
         ) = lap
         recovery_off = rest[0] if rest else False
+        v_cap_step = rest[1] if len(rest) > 1 else None
         if shadow and (not isinstance(shadow, str) or shadow not in status["perception"]):
             raise ActionError(
                 f"unknown shadow perception bundle {shadow!r} "
@@ -1429,6 +1434,7 @@ class Controller:
             dynamics_adaptation=adaptation,
             rt_sched=rt_sched,
             recovery_off=recovery_off,
+            v_cap_step_mps=v_cap_step,
             shadow_container_path=cmd.container_path(self.s.repo_dir, models / shadow)
             if shadow
             else "",
@@ -1464,6 +1470,7 @@ class Controller:
                     "mode": lap_mode,
                     "source": lap_source,
                     "v_lap1_mps": None if v_lap1 is None else float(v_lap1),
+                    "v_cap_step_mps": None if not cmd._is_number(v_cap_step) else float(v_cap_step),
                     "counter": lap_counter,
                     "require_counter": require_counter,
                     "shadow": shadow,
@@ -1791,6 +1798,7 @@ class Controller:
                     dynamics_adaptation=n.dynamics_adaptation,
                     rt_sched=n.rt_sched,
                     recovery_off=n.recovery_off,
+                    v_cap_step_mps=n.v_cap_step_mps,
                     shadow_container_path=shadow if n.shadow_perception else "",
                 ),
                 driving if n.backend == "net" and n.perception else "",

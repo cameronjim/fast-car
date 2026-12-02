@@ -87,6 +87,7 @@ def profile_argv(profile: dict[str, str], models_dir: str) -> tuple[list[str], d
         "backend": "--backend",
         "v_max_mps": "--v-max-mps",
         "v_lap1_mps": "--v-lap1-mps",
+        "v_cap_step_mps": "--v-cap-step-mps",
         "dv1_variant": "--dv1-variant",
     }
     for key, opt in simple.items():
@@ -100,6 +101,7 @@ def profile_argv(profile: dict[str, str], models_dir: str) -> tuple[list[str], d
         "dynamics_adaptation",
         "dynamics_mlp_float32",
         "recovery_enabled",
+        "reset_on_brake",
     ):
         if key in p:
             argv.append(_flag(key.replace("_", "-"), p.pop(key)))

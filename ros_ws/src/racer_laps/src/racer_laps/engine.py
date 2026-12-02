@@ -85,7 +85,7 @@ class LapConfig:
     explore_dv_mps: float = 0.2
     caution_before_m: float = 1.0
     caution_laps: int = 2
-    v_bound_floor_mps: float = 0.3
+    v_bound_floor_mps: float = 0.4
     min_filter_half_m: float = 0.4
     #: D v1 variant switch: False keeps every caution zone separate (see StationSet).
     zone_merge: bool = True
@@ -111,6 +111,10 @@ class LapConfig:
     station_uncertainty_cap_m: float = 0.5
     #: Drop the stored laps and go back to the lap-1 cap on a changed configuration.
     reset_on_change: bool = False
+    #: reset_on_change: also reset on an obstacle brake where the bound was above the lap-1 cap
+    #: (PLAN_PNP P4: off by default, one brake no longer throws the stored laps away). The two
+    #: closure resets (length out of band twice, crossing not matched twice) do not depend on it.
+    reset_on_brake: bool = False
     #: reset_on_change: a lap length this share off the reference counts as out of its band.
     reset_length_share: float = 0.08
     #: `cap_wins` (owner decision 5): no caution zone bound is lifted to the floor (D v1).
@@ -157,7 +161,8 @@ class LapConfig:
             # the car, the truth oracle in sim), whose station is the wheel distance since the
             # last accepted event (brief 53; owner decision 29: runnable on the car behind the
             # switch, an unregistered development run). While the external station is uncertain
-            # (overdue, silent, doubtful) the guidance is empty and the cap is the lap-1 cap.
+            # (overdue, silent, doubtful) the guidance is empty and the cap holds: no higher
+            # than the cap of the lap in progress (PLAN_PNP P4).
             if self.lap_source == "map_pose":
                 raise ValueError("lap_mode v1 needs a station source: start_scan, camera or truth")
             n = round(self.guidance_horizon_m / GUIDANCE_SPACING_M) + 1
@@ -319,7 +324,11 @@ class LapMemory:
         self._recorder.note_brake(obstacle)
         if obstacle:
             self._note_zone("brake")
-            if self.cfg.reset_on_change and self._bound_above_lap1_here():
+            if (
+                self.cfg.reset_on_change
+                and self.cfg.reset_on_brake
+                and self._bound_above_lap1_here()
+            ):
                 self.reset("brake_where_bound_above_lap1_cap")
         else:
             self._timing_events += 1
@@ -661,16 +670,25 @@ class LapMemory:
 
     def _driven_cap(self) -> float:
         """The cap handed out now: the lap-1 cap until a clean lap is stored, then (D v1) the
-        highest speed bound of the lap capped at the ceiling; D v0 follows the schedule."""
+        highest speed bound of the lap capped at the ceiling; D v0 follows the schedule.
+
+        While the lap position is uncertain (PLAN_PNP P4) the cap holds: it is no higher than
+        the cap of the lap in progress, so it cannot rise, but it is not dropped to the lap-1
+        cap either. It can still fall (a new zone, a closure reset)."""
         if self.cfg.lap_mode == "observe":
             return self.cfg.v_cap_start_mps  # the planner runs at its fixed cap
+        cap = self._schedule_cap()
+        if self._uncertain():
+            return float(min(cap, self._cap_this_lap))
+        return cap
+
+    def _schedule_cap(self) -> float:
+        """`_driven_cap` before the uncertain hold."""
         if self.cfg.lap_mode == "v1" and self.gate is not None:
-            if self.station_set.n_laps >= 1 and not self._uncertain():
+            if self.station_set.n_laps >= 1:
                 top = self.station_set.max_bound(self.lap_in_progress, self.cfg.explore_dv_mps)
                 if math.isfinite(top):
                     return float(min(self.cfg.v_cap_ceiling_mps, max(top, 0.0)))
-            return self.cfg.v_cap_start_mps
-        if self._uncertain():
             return self.cfg.v_cap_start_mps
         return self.schedule.cap_mps
 
@@ -871,7 +889,7 @@ class LapMemory:
     def _cap_for_guidance(self) -> float:
         if self.gate is None:
             return self._cap_this_lap
-        # Recomputed live: zones appear mid lap and a missed gate drops it to the lap-1 cap.
+        # Recomputed live: zones appear mid lap; a missed gate holds it (no rise).
         return self._driven_cap()
 
     def status(self) -> dict[str, object]:

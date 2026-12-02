@@ -238,7 +238,7 @@ def test_fault_a_nan_crossing_time_is_rejected_as_not_finite() -> None:
     never_rises_at_a_doubtful_lap(r)
 
 
-def test_fault_a_frozen_status_makes_the_later_laps_doubtful_and_drops_the_cap() -> None:
+def test_fault_a_frozen_status_makes_the_later_laps_doubtful_and_holds_the_cap() -> None:
     s = load(GOOD)
     t_freeze = float(s.event_cross[1])  # the camera's status stops after lap 2
     keep = s.status_arrival <= t_freeze
@@ -253,9 +253,14 @@ def test_fault_a_frozen_status_makes_the_later_laps_doubtful_and_drops_the_cap()
     assert [v.confirmed for v in r.verdicts[:2]] == [True, True]
     assert all(not v.confirmed and "alive" in v.reasons for v in r.verdicts[3:])
     never_rises_at_a_doubtful_lap(r)
-    # a silent source: the lap-1 cap while it is silent
+    # a silent source (PLAN_PNP P4): the cap of the lap in progress holds while it is silent
+    # (not the lap-1 cap); each doubtful closure then steps it down through the schedule
     t_after = t_freeze + 3.5
-    assert r.min_cap_between(t_after, float(s.event_cross[3])) == pytest.approx(0.5)
+    lap3 = [c for t, c in r.cap_series if float(s.event_cross[1]) + 0.3 < t < t_after]
+    silent = [c for t, c in r.cap_series if t_after <= t <= float(s.event_cross[2])]
+    assert lap3 and silent
+    assert min(silent) == pytest.approx(max(silent)) == pytest.approx(lap3[0])
+    assert min(silent) > 0.5
 
 
 def test_fault_the_odometry_frozen_for_1_s_over_a_crossing_makes_that_lap_doubtful() -> None:

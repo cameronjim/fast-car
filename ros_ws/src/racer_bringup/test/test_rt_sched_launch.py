@@ -231,6 +231,9 @@ def _pnp_context(**overrides: str) -> LaunchContext:
         "deskew": "false",
         "shadow_perception_bundle": "",
         "params_file": "",
+        # the monitor (PLAN_PNP P1) is not the planner's business here: off, so the action
+        # lists below are the driver's
+        "monitor": "false",
     }
     configs.update(overrides)
     return _ctx(**configs)

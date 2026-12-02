@@ -3,7 +3,7 @@
 Same pytest.importorskip-guarded shape as test_twist_teleop_adapter_node_launch.py: skipped
 under the bare `uv run pytest` L1 run, runs for real under `colcon test` in the ros-dev image.
 
-  - silence: with no input at all /pnp/monitor is still published, at about 5 Hz, every input
+  - silence: with no input /pnp/monitor is still published, at about 5 Hz, the fast inputs
     listed as stale;
   - nominal: planner status (published reliable, as the planner does), a lap node status, a
     camera counter status and a safety event show up in the JSON;
@@ -91,8 +91,9 @@ class TestPnpMonitorNode(unittest.TestCase):
         self.assertLess(rate, 7.0)
         last = self.received[-1]
         self.assertEqual(last["schema"], "pnp-monitor/1")
-        self.assertIn("planner", last["stale"])
-        self.assertIn("counter", last["stale"])
+        # the 50 Hz and 10 Hz inputs; a 1 Hz status from the other test may still be fresh
+        for key in ("planner", "timing", "guidance"):
+            self.assertIn(key, last["stale"])
 
     def test_inputs_show_up_in_the_json(self):
         status_pub = self.node.create_publisher(PlannerStatus, "/pnp/planner/status", _reliable(50))

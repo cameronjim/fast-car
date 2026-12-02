@@ -243,7 +243,7 @@ def frontier_id(v: Version2, config: str, fit: dict) -> str:
     if config == fit["shipping_config"]:
         return v.model_id
     tag = config.replace("multi_step_from_one_capped_wd1e-2_", "")
-    return f"{v.model_id}-{tag}"
+    return f"{v.model_id}-{tag.replace('_', '-')}"
 
 
 def write_bundle(args, v, fit, config, dest, git_sha, metrics, model_id):  # pragma: no cover

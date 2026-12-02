@@ -74,6 +74,18 @@ Prototype profile (owner decision 29, default none):
   (`lap_rate_hz` 30, ratio 0.75 / 1.5, `v_lap1_mps` 0.5, `v_max_mps` 1.3). It only changes the
   DEFAULTS of those arguments (PROFILES below); any argument given on the command line wins.
   `profile:=none` (default) changes nothing. `rt_sched` is not part of it.
+* `profile:=lean` (PLAN_PNP P1) is the stack of run 4 on 2026-11-30 with D v0: `backend:=net` with
+  trackperc-v2, dyn-v0.1 (`dynamics_fast_mlp` and `dynamics_adaptation` false), `lap_mode:=v0`,
+  `lap_source:=camera` and the same session 2 lap settings. Same mechanism; `rt_sched` stays a
+  launch argument.
+
+Monitor (PLAN_PNP P1):
+
+* `monitor` (default true) starts racer_tools' pnp_monitor_node: it reads the planner status and
+  timing, the perception status, the lap node's status and guidance, the camera counter's
+  `/lap/status` and `/safety/events`, and publishes one JSON `std_msgs/String` on `/pnp/monitor`
+  at 5 Hz with a log line a second. It publishes nothing else; its exit is logged and does not
+  stop the launch.
 
 Options that are measurements, not part of the command path:
 
@@ -154,6 +166,25 @@ PROFILES: dict[str, dict[str, str]] = {
         "lap_memory": "true",
         "lap_mode": "v1",
         "dv1_variant": "K6",
+        "lap_source": "camera",
+        "lap_counter": "true",
+        "lap_rate_hz": "30.0",
+        "lap_length_ratio_min": "0.75",
+        "lap_length_ratio_max": "1.5",
+        "v_lap1_mps": "0.5",
+        "v_max_mps": "1.3",
+    },
+    # profile:=lean (PLAN_PNP P1, owner decisions 41 to 44): the stack of run 4 on 2026-11-30 with D v0 from 2026-11-23:
+    # net perception v2, dyn-v0.1 (no learned block, so dynamics_fast_mlp has nothing to do), no adaptation, lap memory
+    # v0 on the camera source with the session 2 lap settings. The P4 lap values (lap 1 at 0.9, step 0.2) are not here.
+    "lean": {
+        "backend": "net",
+        "perception_bundle": "/workspace/data/pnp/models/trackperc-v2-2026-11-14",
+        "dynamics_bundle": "/workspace/data/pnp/models/dyn-v0.1-2026-11-12",
+        "dynamics_fast_mlp": "false",
+        "dynamics_adaptation": "false",
+        "lap_memory": "true",
+        "lap_mode": "v0",
         "lap_source": "camera",
         "lap_counter": "true",
         "lap_rate_hz": "30.0",
@@ -667,6 +698,28 @@ def _log_exit(label: str, note: str):
 
 DRIVING_REFERENCE_ARG = "driving_reference"
 LAP_GATE_RATIO_ARG = "lap_gate_ratio"
+MONITOR_ARG = "monitor"
+MONITOR_NODE_NAME = "pnp_monitor_node"
+
+
+def monitor_actions() -> list:
+    """racer_tools' pnp_monitor_node (PLAN_PNP P1): reads the status topics and publishes
+    /pnp/monitor. A view only: its exit is logged and never shuts the launch down."""
+    node = Node(
+        package="racer_tools",
+        executable="pnp_monitor_node",
+        name=MONITOR_NODE_NAME,
+        output="screen",
+    )
+    return [
+        node,
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=node,
+                on_exit=_log_exit("pnp monitor", "a view only: the driver keeps running"),
+            )
+        ),
+    ]
 
 
 def lap_counter_actions(
@@ -1006,7 +1059,12 @@ def _make_actions(context: LaunchContext) -> list:
     if profile != PROFILE_NONE:
         log.append(
             f"profile:={profile}: development defaults {PROFILES[profile]} (arguments given "
-            "on the command line win). D v1 K3 was unsafe in sim: owner on the kill switch."
+            "on the command line win)."
+            + (
+                " D v1 K3 was unsafe in sim: owner on the kill switch."
+                if profile == "prototype"
+                else ""
+            )
         )
     if lap_memory:
         lap_params = lap_memory_parameters(
@@ -1168,6 +1226,8 @@ def _make_actions(context: LaunchContext) -> list:
         )
     if gated:
         actions.append(require_counter_gate(planner, chain=chain))
+    if _bool(LaunchConfiguration(MONITOR_ARG, default="true").perform(context), MONITOR_ARG):
+        actions += monitor_actions()
     return actions
 
 
@@ -1182,8 +1242,20 @@ def generate_launch_description() -> LaunchDescription:
                     "prototype: the defaults of every learned part together (net perception with "
                     "trackperc-v2, dyn-v0.7p with dynamics_fast_mlp, lap_mode v1 K6 on the camera "
                     "source, the session 2 lap settings, v_max_mps 1.3); development runs "
-                    "(owner decision 29). An argument given explicitly overrides it. none "
+                    "(owner decision 29). lean: net perception trackperc-v2, dyn-v0.1, no "
+                    "adaptation, lap_mode v0 on the camera source, the session 2 lap settings, "
+                    "v_max_mps 1.3 (PLAN_PNP P1). An argument given explicitly overrides it. none "
                     "(default): nothing changes."
+                ),
+            ),
+            DeclareLaunchArgument(
+                MONITOR_ARG,
+                default_value="true",
+                choices=["true", "false"],
+                description=(
+                    "true (default): start racer_tools' pnp_monitor_node, one JSON line of every "
+                    "layer on /pnp/monitor at 5 Hz and a log line a second. Not on the command "
+                    "path; its exit is logged and the driver keeps running. false: not started."
                 ),
             ),
             DeclareLaunchArgument(

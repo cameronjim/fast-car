@@ -21,6 +21,25 @@ per run of the bag (a run is a stretch of `/pnp/planner/status` with no gap over
   and the latch repeats and skips of `/safety/cycle`;
 * the start: seconds from the first DRIVING command to the first wheel motion.
 
+Added for phase P1 of docs/research/PLAN_PNP.md (what the 2026-12-01 review computed by hand):
+
+* run boundaries: a run also ends where the planner's `cycle` counter restarts (a new planner
+  process), with the planner ticks of each run;
+* BLOCKED episodes: a stretch of BLOCKED ticks with one block reason, with the speed, cap,
+  clearance and speed limiter (`/pnp/planner/timing`) at entry, and a count per reason;
+* command drops: a planner speed command under 60 percent of the one before, with the cause
+  (BLOCKED or another state, a tick gap, a safety event, a cap drop);
+* wheel locks: wheel speed under 0.1 m/s within 0.25 s of a wheel speed over 0.4 m/s;
+* the cap: the planner's cap against the cap the lap node logged for that lap (a mid-lap drop
+  shows), and every fall of the `/pnp/lap/guidance` cap;
+* planner sample-count decreases, counted from the status messages (not the log lines);
+* track age and track confidence on DRIVING ticks, with the confidence dips;
+* lap memory resets (the lap node's status `resets`);
+* WARN and higher `/rosout` lines of the bag, grouped by node and text with the numbers taken out.
+
+The added items carry times on two axes: `t_s` on the bag axis, and `t_status_s`, seconds from the
+first planner status of the bag (the axis docs/research/VERIFY_PNP.md uses).
+
 Nothing here drives a car, writes a parameter or judges a gate. The thresholds below are
 conventions of this report (marked so), not registered numbers. Times are seconds on the bag axis
 (after the log time of the first `/scan`), like the other `pnp_session` commands.
@@ -30,6 +49,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import statistics
 from collections import Counter
 from collections.abc import Sequence
@@ -39,7 +59,7 @@ from typing import Any
 
 import numpy as np
 
-SCHEMA = "pnp-session-checks/1"
+SCHEMA = "pnp-session-checks/2"
 
 TOPIC_PLANNER = "/pnp/planner/status"
 TOPIC_PNP_EVENT = "/pnp/lap/event"
@@ -49,6 +69,9 @@ TOPIC_SAFETY_EVENTS = "/safety/events"
 TOPIC_SAFETY_CYCLE = "/safety/cycle"
 TOPIC_ODOM = "/odom/wheel"
 TOPIC_DRIVE_RAW = "/drive_raw"
+TOPIC_TIMING = "/pnp/planner/timing"
+TOPIC_GUIDANCE = "/pnp/lap/guidance"
+TOPIC_ROSOUT = "/rosout"
 TOPICS = (
     TOPIC_PLANNER,
     TOPIC_PNP_EVENT,
@@ -58,6 +81,9 @@ TOPICS = (
     TOPIC_SAFETY_CYCLE,
     TOPIC_ODOM,
     TOPIC_DRIVE_RAW,
+    TOPIC_TIMING,
+    TOPIC_GUIDANCE,
+    TOPIC_ROSOUT,
 )
 
 STATE_DRIVING = 1
@@ -72,6 +98,31 @@ BLOCK_NAMES = {
     5: "recovery_exhausted",
 }
 PHASE_ENGAGE = 0
+#: PlannerStatus.state values.
+STATE_NAMES = {
+    0: "STARTING",
+    1: "DRIVING",
+    2: "NO_TRACK",
+    3: "NO_SCAN",
+    4: "NO_ODOM",
+    5: "BLOCKED",
+    6: "FAULT",
+    7: "RECOVERING",
+}
+#: PlannerTiming.speed_limiter values.
+LIMITER_NAMES = {
+    0: "none",
+    1: "cap",
+    2: "clearance",
+    3: "terminal",
+    4: "gate",
+    5: "lap_bound",
+    6: "validity",
+    7: "sample_choice",
+}
+#: rcl_interfaces/Log levels.
+LOG_LEVELS = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
+LOG_WARN = 30
 
 #: Convention: planner status further apart than this starts a new run (the analyst's rule).
 RUN_GAP_S = 5.0
@@ -107,6 +158,33 @@ LATE_SOLVE_S = 0.015
 CLEAN_CLEARANCE_M = 0.08
 #: A wheel odometry gap longer than this adds no distance (the lap gate's own rule).
 MAX_ODOM_DT_S = 1.0
+#: Convention (PLAN_PNP P1): a command under this share of the one before is a drop ...
+DROP_SHARE = 0.6
+#: ... when the one before was above this (m/s; about the ESC dead band of 0.22 m/s).
+DROP_FROM_MPS = 0.2
+#: The planner's own late-tick limit (mppi_planner_node `gap_reset_s` default): a status stamp gap
+#: over this is a tick gap.
+TICK_GAP_S = 0.05
+#: Convention (PLAN_PNP P1): wheel lock, a wheel speed under LOCK_LOW_MPS within LOCK_WINDOW_S
+#: after one over LOCK_HIGH_MPS; detections closer than LOCK_MERGE_S are one lock.
+LOCK_LOW_MPS = 0.1
+LOCK_HIGH_MPS = 0.4
+LOCK_WINDOW_S = 0.25
+LOCK_MERGE_S = 0.5
+#: Convention: the context of a lock, the planner command over this long before it, and safety
+#: events over LOCK_EVENT_S before it.
+LOCK_CMD_S = 0.5
+LOCK_EVENT_S = 1.0
+#: Convention: a planner cap under this share of the lap's logged cap for at least CAP_DROP_MIN_S
+#: is a cap drop (shorter ones are the few ticks a new lap cap takes to reach the planner).
+CAP_DROP_SHARE = 0.8
+CAP_DROP_MIN_S = 0.2
+#: Convention: a guidance cap fall further than this from any lap event is mid lap.
+MID_LAP_S = 1.0
+#: The planner's confidence age ramp starts here (planner_logic.hpp conf_age_full_s).
+TRACK_AGE_FULL_S = 0.25
+#: Convention: how many of the deepest confidence dips the report lists.
+DIPS_LISTED = 5
 
 
 @dataclass
@@ -126,6 +204,18 @@ class SessionData:
     st_solve: list[float] = field(default_factory=list)
     st_samples: list[int] = field(default_factory=list)
     st_reason: list[int] = field(default_factory=list)
+    st_cycle: list[int] = field(default_factory=list)
+    st_age: list[float] = field(default_factory=list)
+    st_conf: list[float] = field(default_factory=list)
+    # planner timing: arrival, cycle, speed limiter
+    tm_t: list[float] = field(default_factory=list)
+    tm_cycle: list[int] = field(default_factory=list)
+    tm_limiter: list[int] = field(default_factory=list)
+    # lap guidance: arrival, cap
+    gd_t: list[float] = field(default_factory=list)
+    gd_cap: list[float] = field(default_factory=list)
+    # /rosout: log time, level, node, text
+    ro: list[tuple[float, int, str, str]] = field(default_factory=list)
     # the lap node: events (arrival, record) and status JSON (arrival, dict)
     pnp_events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
     pnp_status: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
@@ -179,6 +269,18 @@ def data_from_messages(
             out.st_solve.append(float(m.solve_time_s))
             out.st_samples.append(int(m.samples))
             out.st_reason.append(int(m.block_reason))
+            out.st_cycle.append(int(m.cycle))
+            out.st_age.append(float(m.track_age_s))
+            out.st_conf.append(float(m.track_confidence))
+        elif topic == TOPIC_TIMING:
+            out.tm_t.append(t)
+            out.tm_cycle.append(int(m.cycle))
+            out.tm_limiter.append(int(m.speed_limiter))
+        elif topic == TOPIC_GUIDANCE:
+            out.gd_t.append(t)
+            out.gd_cap.append(float(m.v_cap_mps))
+        elif topic == TOPIC_ROSOUT:
+            out.ro.append((t, int(m.level), str(m.name), str(m.msg)))
         elif topic == TOPIC_PNP_EVENT:
             out.pnp_events.append(
                 (
@@ -272,19 +374,32 @@ def _wheel_distance(t: Sequence[float], v: Sequence[float]) -> float:
     return float(np.sum(step))
 
 
-def find_runs(d: SessionData) -> list[tuple[float, float]]:
-    """(first, last) planner status arrival of each run: gaps above RUN_GAP_S split."""
-    runs: list[tuple[float, float]] = []
+def run_slices(d: SessionData) -> list[tuple[int, int, str]]:
+    """(first, last) planner status index of each run and why the run before it ended: a status
+    gap above RUN_GAP_S ("gap") or a restart of the planner's cycle counter ("cycle_restart")."""
+    out: list[tuple[int, int, str]] = []
     if not d.st_t:
-        return runs
-    start = prev = d.st_t[0]
-    for t in d.st_t[1:]:
-        if t - prev > RUN_GAP_S:
-            runs.append((start, prev))
-            start = t
-        prev = t
-    runs.append((start, prev))
-    return runs
+        return out
+    start, why = 0, "first"
+    for k in range(1, len(d.st_t)):
+        restart = d.st_cycle[k] < d.st_cycle[k - 1] if d.st_cycle else False
+        gap = d.st_t[k] - d.st_t[k - 1] > RUN_GAP_S
+        if restart or gap:
+            out.append((start, k - 1, why))
+            start, why = k, "cycle_restart" if restart else "gap"
+    out.append((start, len(d.st_t) - 1, why))
+    return out
+
+
+def find_runs(d: SessionData) -> list[tuple[float, float]]:
+    """(first, last) planner status arrival of each run: a gap above RUN_GAP_S or a restart of
+    the planner's cycle counter splits."""
+    return [(d.st_t[i], d.st_t[j]) for i, j, _ in run_slices(d)]
+
+
+def status_t0(d: SessionData) -> float:
+    """The bag-axis time of the first planner status (zero of `t_status_s`)."""
+    return d.st_t[0] if d.st_t else 0.0
 
 
 # -- the pieces ------------------------------------------------------------------------------------
@@ -565,13 +680,367 @@ def lap_table(
     }
 
 
-def run_block(d: SessionData, index: int, a: float, b: float) -> dict[str, Any]:
+# -- the P1 pieces (PLAN_PNP) ----------------------------------------------------------------------
+
+
+def _limiters(d: SessionData, a: float, b: float) -> dict[int, int]:
+    """cycle -> speed limiter of the timing messages of the run (cycles restart between runs)."""
+    sl = _rng(d.tm_t, a - 0.5, b + 0.5)
+    return {d.tm_cycle[k]: d.tm_limiter[k] for k in range(sl.start, sl.stop)}
+
+
+def _limiter_name(lim: dict[int, int], cycle: int) -> str | None:
+    v = lim.get(cycle)
+    return None if v is None else LIMITER_NAMES.get(v, str(v))
+
+
+def _state_name(state: int) -> str:
+    return STATE_NAMES.get(state, str(state))
+
+
+def _engages(d: SessionData, lo: float, hi: float) -> list[tuple[float, str]]:
+    return [(t, src) for t, _, phase, src, _ in d.ev if phase == PHASE_ENGAGE and lo <= t <= hi]
+
+
+def run_boundary(d: SessionData, i: int, j: int, why: str) -> dict[str, Any]:
+    """Ticks, cycles and times of one run (indices into the planner status)."""
+    t0 = status_t0(d)
+    return {
+        "ticks": j - i + 1,
+        "first_cycle": d.st_cycle[i] if d.st_cycle else None,
+        "last_cycle": d.st_cycle[j] if d.st_cycle else None,
+        "start_status_s": d.st_t[i] - t0,
+        "end_status_s": d.st_t[j] - t0,
+        "split": why,
+    }
+
+
+def blocked_episodes(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """Stretches of BLOCKED ticks with one block reason, with the state at entry."""
+    sl = _rng(d.st_t, a, b)
+    lim = _limiters(d, a, b)
+    t0 = status_t0(d)
+    eps: list[dict[str, Any]] = []
+    k = sl.start
+    while k < sl.stop:
+        if d.st_state[k] != STATE_BLOCKED:
+            k += 1
+            continue
+        j = k
+        while (
+            j + 1 < sl.stop
+            and d.st_state[j + 1] == STATE_BLOCKED
+            and d.st_reason[j + 1] == d.st_reason[k]
+        ):
+            j += 1
+        before = k - 1 if k > sl.start else None
+        eps.append(
+            {
+                "t_s": d.st_t[k],
+                "t_status_s": d.st_t[k] - t0,
+                "reason": BLOCK_NAMES.get(d.st_reason[k], str(d.st_reason[k])),
+                "ticks": j - k + 1,
+                "duration_s": d.st_t[j] - d.st_t[k],
+                "speed_mps": d.st_est[k],
+                "cmd_before_mps": d.st_cmd[before] if before is not None else None,
+                "cap_mps": d.st_cap[k],
+                "clearance_m": d.st_clear[k],
+                "limiter": _limiter_name(lim, d.st_cycle[k]),
+                "limiter_before": (
+                    _limiter_name(lim, d.st_cycle[before]) if before is not None else None
+                ),
+            }
+        )
+        k = j + 1
+    by: dict[str, dict[str, int]] = {}
+    for e in eps:
+        r = by.setdefault(e["reason"], {"episodes": 0, "ticks": 0})
+        r["episodes"] += 1
+        r["ticks"] += e["ticks"]
+    return {"count": len(eps), "by_reason": by, "episodes": eps}
+
+
+def command_drops(d: SessionData, a: float, b: float) -> list[dict[str, Any]]:
+    """Planner speed commands under DROP_SHARE of the one before, with every cause found."""
+    sl = _rng(d.st_t, a, b)
+    t0 = status_t0(d)
+    out: list[dict[str, Any]] = []
+    for k in range(sl.start + 1, sl.stop):
+        prev, cmd = d.st_cmd[k - 1], d.st_cmd[k]
+        if not (prev > DROP_FROM_MPS and cmd < DROP_SHARE * prev):
+            continue
+        causes: list[str] = []
+        state = d.st_state[k]
+        if state == STATE_BLOCKED:
+            causes.append("block " + BLOCK_NAMES.get(d.st_reason[k], str(d.st_reason[k])))
+        elif state != STATE_DRIVING:
+            causes.append("state " + _state_name(state))
+        gap = d.st_stamp[k] - d.st_stamp[k - 1]
+        if gap > TICK_GAP_S:
+            causes.append(f"tick gap {gap * 1e3:.0f} ms")
+        t = d.st_t[k]
+        for _, src in _engages(d, t - CAUSE_BEFORE_S, t + CAUSE_AFTER_S):
+            causes.append("safety " + src)
+        if d.st_cap[k] < DROP_SHARE * d.st_cap[k - 1]:
+            causes.append(f"cap {d.st_cap[k - 1]:.2f} to {d.st_cap[k]:.2f}")
+        out.append(
+            {
+                "t_s": t,
+                "t_status_s": t - t0,
+                "from_mps": prev,
+                "to_mps": cmd,
+                "speed_mps": d.st_est[k],
+                "state": _state_name(state),
+                "tick_gap_s": gap,
+                "causes": list(dict.fromkeys(causes)) or ["unexplained"],
+            }
+        )
+    return out
+
+
+def wheel_locks(d: SessionData, a: float, b: float) -> list[dict[str, Any]]:
+    """Wheel speed under LOCK_LOW_MPS within LOCK_WINDOW_S after one over LOCK_HIGH_MPS, inside
+    the run, with the planner command and the safety events just before."""
+    sl = _rng(d.od_t, a, b)
+    t0 = status_t0(d)
+    hits: list[int] = []
+    for k in range(sl.start, sl.stop):
+        if d.od_v[k] >= LOCK_LOW_MPS:
+            continue
+        w = _rng(d.od_t, d.od_t[k] - LOCK_WINDOW_S, d.od_t[k])
+        if any(d.od_v[x] > LOCK_HIGH_MPS for x in range(w.start, min(w.stop, k))):
+            hits.append(k)
+    groups: list[list[int]] = []
+    for k in hits:
+        if groups and d.od_t[k] - d.od_t[groups[-1][-1]] <= LOCK_MERGE_S:
+            groups[-1].append(k)
+        else:
+            groups.append([k])
+    out = []
+    for g in groups:
+        t = d.od_t[g[0]]
+        w = _rng(d.od_t, t - LOCK_WINDOW_S, t)
+        v_high = max(d.od_v[w.start : g[0]], default=math.nan)
+        ps = _rng(d.st_t, t - LOCK_CMD_S, t)
+        cmds = d.st_cmd[ps]
+        states = sorted({_state_name(s) for s in d.st_state[ps]})
+        out.append(
+            {
+                "t_s": t,
+                "t_status_s": t - t0,
+                "speed_before_mps": v_high,
+                "speed_mps": d.od_v[g[0]],
+                "cmd_min_mps": min(cmds) if cmds else None,
+                "planner_states": states,
+                "safety": list(dict.fromkeys(src for _, src in _engages(d, t - LOCK_EVENT_S, t))),
+            }
+        )
+    return out
+
+
+def cap_check(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """The planner's cap on DRIVING ticks against the cap the lap node logged for each lap (the
+    stretch since the lap event before), and every fall of the lap guidance cap. A drop is
+    `from` "lap_guidance" when the guidance cap itself was under the line, else "planner_scaling"
+    (the planner scales the cap down with the track confidence, speed_cap in planner_logic)."""
+    t0 = status_t0(d)
+    ev = [(t, e) for t, e in d.pnp_events if a - 1.0 <= t <= b + 1.0]
+    laps: list[dict[str, Any]] = []
+    drops: list[dict[str, Any]] = []
+    prev_t = a
+    for t, e in ev:
+        sl = _rng(d.st_t, prev_t, t)
+        drv = [k for k in range(sl.start, sl.stop) if d.st_state[k] == STATE_DRIVING]
+        lap_cap = e["cap_mps"]
+        caps = [d.st_cap[k] for k in drv]
+        low = [k for k in drv if d.st_cap[k] < CAP_DROP_SHARE * lap_cap]
+        laps.append(
+            {
+                "lap": e["lap"],
+                "lap_cap_mps": lap_cap,
+                "planner_cap_min_mps": min(caps) if caps else None,
+                "planner_cap_median_mps": statistics.median(caps) if caps else None,
+                "ticks_low": len(low),
+            }
+        )
+        # stretches of low ticks with no DRIVING tick at or above the line between them
+        start = None
+        for n, k in enumerate(low):
+            if start is None:
+                start = k
+            nxt = low[n + 1] if n + 1 < len(low) else None
+            gap_ok = nxt is not None and all(
+                d.st_state[x] != STATE_DRIVING for x in range(k + 1, nxt)
+            )
+            if not gap_ok and d.st_t[k] - d.st_t[start] < CAP_DROP_MIN_S:
+                start = None
+            elif not gap_ok:
+                gi = _rng(d.gd_t, d.st_t[start] - 1.0, d.st_t[start])
+                g_cap = d.gd_cap[gi.stop - 1] if gi.stop > gi.start else None
+                drops.append(
+                    {
+                        "t_s": d.st_t[start],
+                        "t_status_s": d.st_t[start] - t0,
+                        "lap": e["lap"],
+                        "lap_cap_mps": lap_cap,
+                        "planner_cap_mps": min(d.st_cap[start : k + 1]),
+                        "duration_s": d.st_t[k] - d.st_t[start],
+                        "speed_mps": d.st_est[start],
+                        "guidance_cap_mps": g_cap,
+                        "from": (
+                            "lap_guidance"
+                            if g_cap is not None and g_cap < CAP_DROP_SHARE * lap_cap
+                            else "planner_scaling"
+                        ),
+                    }
+                )
+                start = None
+        prev_t = t
+    lap_times = [t for t, _ in ev]
+    gs = _rng(d.gd_t, a, b)
+    steps = []
+    for k in range(gs.start + 1, gs.stop):
+        if d.gd_cap[k] < d.gd_cap[k - 1] - 1e-3:
+            t = d.gd_t[k]
+            near = min((abs(t - x) for x in lap_times), default=math.inf)
+            steps.append(
+                {
+                    "t_s": t,
+                    "t_status_s": t - t0,
+                    "from_mps": d.gd_cap[k - 1],
+                    "to_mps": d.gd_cap[k],
+                    "mid_lap": near > MID_LAP_S,
+                }
+            )
+    return {"laps": laps, "drops": drops, "guidance_falls": steps}
+
+
+def sample_changes(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """Planner sample-count decreases and increases from the status messages of every tick."""
+    sl = _rng(d.st_t, a, b)
+    t0 = status_t0(d)
+    s = d.st_samples[sl]
+    dec = [k for k in range(1, len(s)) if s[k] < s[k - 1]]
+    return {
+        "decreases": len(dec),
+        "increases": sum(1 for k in range(1, len(s)) if s[k] > s[k - 1]),
+        "min": min(s) if s else None,
+        "first_decreases_status_s": [round(d.st_t[sl.start + k] - t0, 2) for k in dec[:10]],
+    }
+
+
+def track_quality(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """Track age and confidence on DRIVING ticks, and the confidence dips (stretches of DRIVING
+    ticks under 1), deepest first."""
+    sl = _rng(d.st_t, a, b)
+    t0 = status_t0(d)
+    drv = [k for k in range(sl.start, sl.stop) if d.st_state[k] == STATE_DRIVING]
+    age = [d.st_age[k] for k in drv]
+    conf = [d.st_conf[k] for k in drv]
+    dips: list[dict[str, Any]] = []
+    k = sl.start
+    while k < sl.stop:
+        if not (d.st_state[k] == STATE_DRIVING and d.st_conf[k] < 1.0):
+            k += 1
+            continue
+        j = k
+        while j + 1 < sl.stop and d.st_state[j + 1] == STATE_DRIVING and d.st_conf[j + 1] < 1.0:
+            j += 1
+        m = min(range(k, j + 1), key=lambda x: d.st_conf[x])
+        dips.append(
+            {
+                "t_s": d.st_t[k],
+                "t_status_s": d.st_t[k] - t0,
+                "ticks": j - k + 1,
+                "conf_min": d.st_conf[m],
+                "track_age_at_min_s": d.st_age[m],
+                "cap_at_min_mps": d.st_cap[m],
+            }
+        )
+        k = j + 1
+    deepest = sorted(dips, key=lambda x: (x["conf_min"], x["t_s"]))[:DIPS_LISTED]
+    return {
+        "driving_ticks": len(drv),
+        "age_s": {"p50": _pct(age, 50), "p99": _pct(age, 99), "max": max(age, default=None)},
+        "age_over_full_ticks": sum(1 for x in age if x > TRACK_AGE_FULL_S),
+        "conf_under_1_ticks": sum(1 for x in conf if x < 1.0),
+        "conf_zero_ticks": sum(1 for x in conf if x <= 0.0),
+        "dips": len(dips),
+        "deepest_dips": deepest,
+    }
+
+
+def lap_resets(d: SessionData, a: float, b: float) -> list[dict[str, Any]]:
+    """Lap memory resets: entries new in the lap node's status `resets` list inside the run."""
+    t0 = status_t0(d)
+    seen: list[Any] = []
+    out = []
+    for t, s in d.pnp_status:
+        if t > b + 1.0:
+            break
+        resets = s.get("resets") or []
+        if not isinstance(resets, list):
+            continue
+        if len(resets) < len(seen):
+            seen = []  # a new lap node: its list starts again
+        for r in resets[len(seen) :]:
+            if a - 1.0 <= t:
+                out.append(
+                    {
+                        "t_s": t,
+                        "t_status_s": t - t0,
+                        "lap": r.get("lap") if isinstance(r, dict) else None,
+                        "reason": r.get("reason") if isinstance(r, dict) else str(r),
+                    }
+                )
+        seen = list(resets)
+    return out
+
+
+_NUMBER = re.compile(r"(?<![A-Za-z_\d.])[-+]?\d+(?:\.\d+)?")
+
+
+def _pattern(text: str) -> str:
+    """The text of a log line with its free-standing numbers as `#` (not digits inside a name)."""
+    return _NUMBER.sub("#", text)
+
+
+def warnings(d: SessionData) -> list[dict[str, Any]]:
+    """WARN and higher /rosout lines grouped by node, level and text with the numbers taken out,
+    most frequent first."""
+    t0 = status_t0(d)
+    groups: dict[tuple[str, int, str], dict[str, Any]] = {}
+    for t, level, name, msg in d.ro:
+        if level < LOG_WARN:
+            continue
+        key = (name, level, _pattern(msg))
+        g = groups.get(key)
+        if g is None:
+            groups[key] = {
+                "node": name,
+                "level": LOG_LEVELS.get(level, str(level)),
+                "pattern": key[2],
+                "count": 1,
+                "first_status_s": t - t0,
+                "last_status_s": t - t0,
+                "example": msg,
+            }
+        else:
+            g["count"] += 1
+            g["last_status_s"] = t - t0
+    return sorted(groups.values(), key=lambda g: (-g["count"], g["first_status_s"]))
+
+
+def run_block(
+    d: SessionData, index: int, a: float, b: float, boundary: dict[str, Any] | None = None
+) -> dict[str, Any]:
     bl = blips(d, a, b)
     return {
         "run": index,
         "start_s": a,
         "end_s": b,
         "duration_s": b - a,
+        "boundary": boundary,
         "start": start_block(d, a, b),
         "laps": lap_table(d, a, b, bl),
         "blips": [x for x in bl if x["kind"] == "blip"],
@@ -579,12 +1048,29 @@ def run_block(d: SessionData, index: int, a: float, b: float) -> dict[str, Any]:
         "planner": samples_block(d, a, b),
         "engagements": engagements(d, a, b),
         "latch": latch_block(d, a, b),
+        "blocked_episodes": blocked_episodes(d, a, b),
+        "command_drops": command_drops(d, a, b),
+        "wheel_locks": wheel_locks(d, a, b),
+        "cap": cap_check(d, a, b),
+        "sample_changes": sample_changes(d, a, b),
+        "track": track_quality(d, a, b),
+        "lap_resets": lap_resets(d, a, b),
     }
 
 
 def analyse(d: SessionData) -> dict[str, Any]:
-    runs = [run_block(d, i + 1, a, b) for i, (a, b) in enumerate(find_runs(d))]
-    return {"schema": SCHEMA, "bag": d.name, "t0_log_s": d.t0_log_s, "runs": runs}
+    runs = [
+        run_block(d, n + 1, d.st_t[i], d.st_t[j], run_boundary(d, i, j, why))
+        for n, (i, j, why) in enumerate(run_slices(d))
+    ]
+    return {
+        "schema": SCHEMA,
+        "bag": d.name,
+        "t0_log_s": d.t0_log_s,
+        "status_t0_s": status_t0(d),
+        "runs": runs,
+        "warnings": warnings(d),
+    }
 
 
 # -- text ------------------------------------------------------------------------------------------
@@ -594,10 +1080,117 @@ def _n(x: Any, fmt: str = ".2f") -> str:
     return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else format(x, fmt)
 
 
+def _p1_lines(r: dict[str, Any]) -> list[str]:
+    """The P1 tables of one run (times t= from the first planner status)."""
+    lines: list[str] = []
+    be = r["blocked_episodes"]
+    by = ", ".join(f"{k} {v['episodes']} ({v['ticks']} ticks)" for k, v in be["by_reason"].items())
+    lines.append(f"BLOCKED episodes: {be['count']}" + (f" ({by})." if by else "."))
+    lines += [
+        f"- t={x['t_status_s']:.2f}: {x['reason']}, {x['ticks']} ticks, speed "
+        f"{_n(x['speed_mps'])}, command before {_n(x['cmd_before_mps'])}, cap {_n(x['cap_mps'])}, "
+        f"clearance {_n(x['clearance_m'], '.3f')}, limiter {x['limiter'] or '-'} "
+        f"(before {x['limiter_before'] or '-'})"
+        for x in be["episodes"]
+    ]
+    drops = r["command_drops"]
+    lines.append(
+        f"Command drops over {100 * (1 - DROP_SHARE):.0f} percent in one message: {len(drops)}"
+        + ("." if not drops else "")
+    )
+    lines += [
+        f"- t={x['t_status_s']:.2f}: {x['from_mps']:.2f} to {x['to_mps']:.2f} m/s at speed "
+        f"{_n(x['speed_mps'])}, {x['state']}; cause {', '.join(x['causes'])}"
+        for x in drops
+    ]
+    locks = r["wheel_locks"]
+    lines.append(f"Wheel locks: {len(locks)}" + ("." if not locks else ""))
+    lines += [
+        f"- t={x['t_status_s']:.2f}: wheel {_n(x['speed_before_mps'])} to {_n(x['speed_mps'])} m/s, "
+        f"planner command min {_n(x['cmd_min_mps'])}, states {'/'.join(x['planner_states']) or '-'}"
+        + (f", safety {', '.join(x['safety'])}" if x["safety"] else "")
+        for x in locks
+    ]
+    cap = r["cap"]
+    lines.append(
+        f"Cap drops (planner cap under {CAP_DROP_SHARE:.0%} of the lap's logged cap): "
+        f"{len(cap['drops'])}" + ("." if not cap["drops"] else "")
+    )
+    lines += [
+        f"- t={x['t_status_s']:.2f}: lap {x['lap']} logged {x['lap_cap_mps']:.2f}, planner "
+        f"{x['planner_cap_mps']:.2f} for {x['duration_s']:.2f} s at speed {_n(x['speed_mps'])}, "
+        f"guidance {_n(x['guidance_cap_mps'])} (from {x['from']})"
+        for x in cap["drops"]
+    ]
+    falls = cap["guidance_falls"]
+    lines.append(
+        "Guidance cap falls: "
+        + (
+            "; ".join(
+                f"t={x['t_status_s']:.2f} {x['from_mps']:.2f} to {x['to_mps']:.2f}"
+                + (" (mid lap)" if x["mid_lap"] else "")
+                for x in falls
+            )
+            or "none"
+        )
+        + "."
+    )
+    sc = r["sample_changes"]
+    lines.append(
+        f"Sample count (status messages): {sc['decreases']} decreases, {sc['increases']} "
+        f"increases, min {sc['min']}."
+    )
+    tq = r["track"]
+    lines.append(
+        f"Track on {tq['driving_ticks']} DRIVING ticks: age p50 {_n(tq['age_s']['p50'], '.3f')}, "
+        f"p99 {_n(tq['age_s']['p99'], '.3f')}, max {_n(tq['age_s']['max'], '.3f')} s, over "
+        f"{TRACK_AGE_FULL_S} s {tq['age_over_full_ticks']}; confidence under 1 "
+        f"{tq['conf_under_1_ticks']}, at 0 {tq['conf_zero_ticks']}; dips {tq['dips']}"
+        + (
+            ", deepest: "
+            + "; ".join(
+                f"t={x['t_status_s']:.2f} {x['conf_min']:.2f} ({x['ticks']} ticks, age "
+                f"{x['track_age_at_min_s']:.3f} s)"
+                for x in tq["deepest_dips"]
+            )
+            if tq["deepest_dips"]
+            else ""
+        )
+        + "."
+    )
+    resets = r["lap_resets"]
+    lines.append(
+        "Lap memory resets: "
+        + (
+            "; ".join(
+                f"t={x['t_status_s']:.2f} after lap {x['lap']}: {x['reason']}" for x in resets
+            )
+            or "none"
+        )
+        + "."
+    )
+    return lines
+
+
 def markdown(doc: dict[str, Any]) -> str:
     lines = [f"# Session report: {doc['bag']}", ""]
     if not doc["runs"]:
         return "\n".join([*lines, "No planner status in the bag: no run found.", ""])
+    t0 = doc.get("status_t0_s", 0.0)
+    lines += [
+        f"Times t= are seconds from the first planner status (bag axis {t0:.2f} s).",
+        "",
+        "| run | planner ticks | cycles | t= start | t= end | split |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in doc["runs"]:
+        bd = r.get("boundary") or {}
+        if bd:
+            lines.append(
+                f"| {r['run']} | {bd['ticks']} | {bd['first_cycle']} to {bd['last_cycle']} | "
+                f"{bd['start_status_s']:.2f} | {bd['end_status_s']:.2f} | {bd['split']} |"
+            )
+    lines.append("")
     for r in doc["runs"]:
         laps = r["laps"]
         lines += [
@@ -707,7 +1300,19 @@ def markdown(doc: dict[str, Any]) -> str:
             ]
         else:
             lines.append("Watchdog and rate_limit engagements: none.")
+        if "blocked_episodes" in r:
+            lines += ["", *_p1_lines(r)]
         lines.append("")
+    warn = doc.get("warnings") or []
+    lines.append(
+        f"/rosout WARN and higher, grouped: {len(warn)} groups" + ("." if not warn else "")
+    )
+    lines += [
+        f"- {g['count']} x {g['node']} {g['level']}: {g['pattern']} (t={g['first_status_s']:.1f} "
+        f"to {g['last_status_s']:.1f})"
+        for g in warn
+    ]
+    lines.append("")
     return "\n".join(lines)
 
 

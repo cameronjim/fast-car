@@ -879,6 +879,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
         planner.update(pnp_launch.adaptation_parameters(args.dynamics_adaptation))
         planner.update(pnp_launch.fast_mlp_parameters(args.dynamics_fast_mlp))
         planner.update(pnp_launch.mlp_float32_parameters(args.dynamics_mlp_float32))
+        planner.update(pnp_launch.recovery_parameters(args.recovery_enabled))
         planner.update(json.loads(args.planner_params_json))
         if args.wall_clock:
             planner["use_sim_time"] = True
@@ -1932,6 +1933,13 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="driver pnp: the planner's dynamics_adaptation (pnp.launch.py)",
+    )
+    parser.add_argument(
+        "--recovery-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="driver pnp: the planner's recovery_enabled (pnp.launch.py, PLAN_PNP P3); "
+        "--no-recovery-enabled never reverses",
     )
     parser.add_argument(
         "--lap-length-ratio",

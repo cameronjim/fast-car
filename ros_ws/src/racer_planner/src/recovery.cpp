@@ -162,6 +162,10 @@ void Recovery::finish() {
 }
 
 RecoveryOutput Recovery::update(const RecoveryInput& in) {
+  if (!p_.enabled) {
+    reset();
+    return out(in, false, 0.0);
+  }
   const double tick = std::isfinite(in.tick_s) && in.tick_s > 0.0 ? in.tick_s : 0.02;
   const double wheel = std::isfinite(in.wheel_speed_mps) ? in.wheel_speed_mps : 0.0;
   // Net forward distance by wheel odometry (backing up takes it away again), so dithering back and

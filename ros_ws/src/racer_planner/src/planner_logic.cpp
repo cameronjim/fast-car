@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "racer_planner/speed_set.hpp"
+
 namespace racer_planner {
 
 double age_s(double now_s, double stamp_s) {
@@ -146,6 +148,69 @@ double speed_cap(const LogicParams& p, const LogicInputs& in, double confidence)
     }
   }
   return std::min(std::max(0.0, cap), std::max(0.0, p.v_max_mps));
+}
+
+bool slowing_instead_of_blocked(BlockReason reason, bool no_plan, bool slow_clear,
+                                double reason_held_s, bool wheel_fresh, double wheel_speed_mps,
+                                double speed_floor_mps, double blocked_hold_s) {
+  if (reason != BlockReason::BelowSpeedFloor || no_plan || !slow_clear || !wheel_fresh) {
+    return false;
+  }
+  if (!(speed_floor_mps > 0.0) || !(wheel_speed_mps >= speed_floor_mps)) return false;
+  return reason_held_s < blocked_hold_s;  // NaN in either: false
+}
+
+double slowing_speed(double last_published_mps, double elapsed_s, double stop_ramp_mps2,
+                     double speed_floor_mps, double v_cap_mps) {
+  if (!std::isfinite(last_published_mps) || !(last_published_mps > 0.0)) return 0.0;
+  if (!std::isfinite(elapsed_s) || !std::isfinite(stop_ramp_mps2) ||
+      !std::isfinite(speed_floor_mps) || !std::isfinite(v_cap_mps)) {
+    return 0.0;
+  }
+  const double floor_mps = std::max(speed_floor_mps, 0.0);
+  double v = last_published_mps - std::max(stop_ramp_mps2, 0.0) * std::max(elapsed_s, 0.0);
+  v = std::min(std::max(v, floor_mps), last_published_mps);
+  return snap_speed(v, floor_mps, v_cap_mps);
+}
+
+double gap_restart_speed(double last_published_mps, bool gated_fresh, double gated_speed_mps) {
+  if (!gated_fresh || !std::isfinite(gated_speed_mps) || !std::isfinite(last_published_mps) ||
+      !(last_published_mps > 0.0)) {
+    return 0.0;
+  }
+  return std::min(std::max(gated_speed_mps, 0.0), last_published_mps);
+}
+
+ConfidenceBinding confidence_binding(const TrackSummary& t, double now_s, const LogicParams& p,
+                                     double c_raw, double c) {
+  const double cc = std::isfinite(c) ? c : 0.0;
+  if (cc >= 1.0) return ConfidenceBinding::kNone;
+  const double raw = std::isfinite(c_raw) ? c_raw : 0.0;
+  if (!(raw > 0.0)) {
+    // Raw 0 from a ramp at its zero end is that ramp; anything else is no usable track.
+    if (!t.present || t.validity != TrackValidity::Ok || !std::isfinite(t.intrusion_fraction) ||
+        !std::isfinite(t.boundary_residual_m)) {
+      return ConfidenceBinding::kNoTrack;
+    }
+    const double age = age_s(now_s, t.stamp_s);
+    if (!std::isfinite(age) || age < -p.conf_age_zero_s) return ConfidenceBinding::kNoTrack;
+  }
+  if (raw > cc + 1e-9) return ConfidenceBinding::kRise;
+  const double age = std::max(age_s(now_s, t.stamp_s), 0.0);
+  const double r[4] = {
+      ramp_down(t.intrusion_fraction, p.conf_intrusion_full, p.conf_intrusion_zero),
+      ramp_down(t.boundary_residual_m, p.conf_residual_full_m, p.conf_residual_zero_m),
+      ramp_up(static_cast<double>(t.valid_count), p.conf_valid_zero, p.conf_valid_full),
+      ramp_down(age, p.conf_age_full_s, p.conf_age_zero_s)};
+  int arg = 0;
+  for (int i = 1; i < 4; ++i) {
+    if (r[i] < r[arg]) arg = i;
+  }
+  if (!(r[arg] < 1.0)) return ConfidenceBinding::kNoTrack;  // every ramp full: not projected
+  static constexpr ConfidenceBinding kOf[4] = {
+      ConfidenceBinding::kIntrusion, ConfidenceBinding::kResidual, ConfidenceBinding::kValidCount,
+      ConfidenceBinding::kAge};
+  return kOf[arg];
 }
 
 Command command_for_state(PlannerState state, const Command& solver_cmd, double last_steering_rad,

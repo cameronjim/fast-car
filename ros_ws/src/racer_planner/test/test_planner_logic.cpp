@@ -779,3 +779,124 @@ TEST(LowPass, FirstOrderStepAndEdgeCases) {
   EXPECT_DOUBLE_EQ(lowpass_step(0.2, std::nan(""), 0.02, 0.04), 0.2);
   EXPECT_DOUBLE_EQ(lowpass_step(std::nan(""), 0.7, 0.02, 0.04), 0.7);
 }
+
+// -- PLAN_PNP P3: slowing, the gap restart, the confidence binding ------------------------------
+
+TEST(Slowing, OnlyABelowFloorPlanWithTheWheelsAboveTheFloorAndInsideTheHold) {
+  const double hold = 0.3, floor = 0.25;
+  EXPECT_TRUE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true, 0.6,
+                                         floor, hold));
+  EXPECT_TRUE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.29, true,
+                                         floor, floor, hold));  // the floor itself counts as above
+  // the hold has run out
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.3, true, 0.6,
+                                          floor, hold));
+  // the wheels are under the floor, or their speed is stale or not a number
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true,
+                                          0.249, floor, hold));
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, false,
+                                          0.6, floor, hold));
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true,
+                                          kNaN, floor, hold));
+  // no plan at all, and every other reason, stays immediate
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, true, true, 0.0, true, 0.6,
+                                          floor, hold));
+  for (auto r : {BlockReason::None, BlockReason::AllCollide, BlockReason::WheelStalled,
+                 BlockReason::GateRefusing, BlockReason::RecoveryExhausted}) {
+    EXPECT_FALSE(slowing_instead_of_blocked(r, false, true, 0.0, true, 0.6, floor, hold))
+        << static_cast<int>(r);
+  }
+  // a slowing ramp that would collide is no slowing
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, false, 0.0, true,
+                                          0.6, floor, hold));
+  // hold 0 turns it off; a floor of 0 never slows; NaN times never slow
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true, 0.6,
+                                          floor, 0.0));
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true, 0.6,
+                                          0.0, hold));
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, kNaN, true,
+                                          0.6, floor, hold));
+  EXPECT_FALSE(slowing_instead_of_blocked(BlockReason::BelowSpeedFloor, false, true, 0.0, true, 0.6,
+                                          floor, kNaN));
+}
+
+TEST(Slowing, TheSpeedFallsAtTheRampToTheFloorAndNeverGrows) {
+  const double floor = 0.25, ramp = 2.0;
+  EXPECT_NEAR(slowing_speed(0.70, 0.02, ramp, floor, 1.2), 0.66, 1e-12);
+  EXPECT_NEAR(slowing_speed(0.70, 0.0, ramp, floor, 1.2), 0.70, 1e-12);
+  EXPECT_NEAR(slowing_speed(0.27, 0.02, ramp, floor, 1.2), floor, 1e-12);  // not under the floor
+  EXPECT_NEAR(slowing_speed(floor, 0.02, ramp, floor, 1.2), floor, 1e-12);
+  EXPECT_NEAR(slowing_speed(0.70, -1.0, ramp, floor, 1.2), 0.70, 1e-12);  // no negative time
+  EXPECT_NEAR(slowing_speed(0.70, 0.02, -5.0, floor, 1.2), 0.70, 1e-12);  // no negative ramp
+  // the cap is never exceeded, and a cap under the floor stops at once
+  EXPECT_NEAR(slowing_speed(0.70, 0.02, ramp, floor, 0.5), 0.5, 1e-12);
+  EXPECT_EQ(slowing_speed(0.70, 0.02, ramp, floor, 0.2), 0.0);
+  // nothing published forward, or garbage: 0
+  EXPECT_EQ(slowing_speed(0.0, 0.02, ramp, floor, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(-0.3, 0.02, ramp, floor, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(kNaN, 0.02, ramp, floor, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(0.7, kNaN, ramp, floor, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(0.7, 0.02, kNaN, floor, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(0.7, 0.02, ramp, kNaN, 1.2), 0.0);
+  EXPECT_EQ(slowing_speed(0.7, 0.02, ramp, floor, kNaN), 0.0);
+}
+
+TEST(GapRestart, FromTheFreshGatedSpeedNeverAboveTheLastPublishedOtherwiseZero) {
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.164, true, 1.151), 1.151);
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.0, true, 1.3), 1.0);  // never above the last published
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.0, true, 0.0), 0.0);  // the watchdog braked
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.0, true, -0.2), 0.0);
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.0, false, 0.9), 0.0);   // nothing fresh from the gap
+  EXPECT_DOUBLE_EQ(gap_restart_speed(-0.3, true, -0.3), 0.0);  // reverse grows from 0
+  EXPECT_DOUBLE_EQ(gap_restart_speed(0.0, true, 0.5), 0.0);
+  EXPECT_DOUBLE_EQ(gap_restart_speed(1.0, true, kNaN), 0.0);
+  EXPECT_DOUBLE_EQ(gap_restart_speed(kNaN, true, 0.5), 0.0);
+}
+
+TEST(ConfidenceBinding, NamesTheRampThatHoldsTheConfidence) {
+  const LogicParams p;
+  LogicInputs in = healthy();
+  const auto bind = [&](const TrackSummary& t, double c_prev = 1.0) {
+    const double raw = track_confidence_raw(t, in.now_s, p);
+    const double c = track_confidence(raw, c_prev, 0.02, p.conf_rise_per_s);
+    return confidence_binding(t, in.now_s, p, raw, c);
+  };
+  EXPECT_EQ(bind(in.track), ConfidenceBinding::kNone);
+  TrackSummary t = in.track;
+  t.intrusion_fraction = 0.09;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kIntrusion);
+  t = in.track;
+  t.boundary_residual_m = 0.2;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kResidual);
+  t = in.track;
+  t.valid_count = 5;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kValidCount);
+  t = in.track;
+  t.stamp_s = in.now_s - 0.4;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kAge);
+  t.stamp_s = in.now_s - 0.7;  // past the zero end: still the age ramp, not "no track"
+  EXPECT_EQ(bind(t), ConfidenceBinding::kAge);
+  // the lowest ramp wins
+  t = in.track;
+  t.intrusion_fraction = 0.12;   // 0.25
+  t.boundary_residual_m = 0.15;  // 0.75
+  EXPECT_EQ(bind(t), ConfidenceBinding::kIntrusion);
+  // the rise limit: the raw value is 1, the confidence still climbing from 0
+  EXPECT_EQ(bind(in.track, 0.0), ConfidenceBinding::kRise);
+  // no usable track
+  t = in.track;
+  t.present = false;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kNoTrack);
+  t = in.track;
+  t.validity = TrackValidity::NoTrack;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kNoTrack);
+  t = in.track;
+  t.intrusion_fraction = kNaN;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kNoTrack);
+  t = in.track;
+  t.stamp_s = in.now_s + 1.0;  // a jump into the future
+  EXPECT_EQ(bind(t), ConfidenceBinding::kNoTrack);
+  // a good track the planner could not project (it passes c_raw 0)
+  EXPECT_EQ(confidence_binding(in.track, in.now_s, p, 0.0, 0.0), ConfidenceBinding::kNoTrack);
+  EXPECT_EQ(confidence_binding(in.track, in.now_s, p, kNaN, kNaN), ConfidenceBinding::kNoTrack);
+}

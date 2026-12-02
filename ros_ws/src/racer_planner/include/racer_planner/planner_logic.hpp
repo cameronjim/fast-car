@@ -100,6 +100,14 @@ struct LogicParams {
   double conf_rise_per_s = 1.0;
   // Share of the speed cap kept at track confidence 0: cap * (f + (1 - f) * c).
   double freespace_speed_fraction = 0.7;
+  // Slowing (PLAN_PNP P3): a plan under the speed floor (BelowSpeedFloor from a solved plan) while
+  // the fresh wheel speed is at least the floor keeps the state Driving, and the speed command
+  // falls from the last published one at stop_ramp_mps2 down to the floor (never 0 while
+  // slowing). BLOCKED follows once the wheel speed is under the floor or the condition has held
+  // blocked_hold_s. AllCollide, no plan at all, stale inputs and a cap under the floor stay
+  // immediate. blocked_hold_s 0 turns slowing off (BLOCKED at once, as before).
+  double stop_ramp_mps2 = 2.0;
+  double blocked_hold_s = 0.30;
 };
 
 struct TrackSummary {
@@ -196,6 +204,38 @@ struct Command {
   double speed_mps = 0.0;
   double steering_rad = 0.0;
 };
+
+// The speed command of a slowing tick: the last published speed less stop_ramp_mps2 * elapsed_s,
+// at least the floor, never above the last published speed, then through snap_speed (so a cap
+// under the floor gives 0 at once, and the cap is never exceeded). A last published speed of 0 or
+// less gives 0. Non finite inputs give 0.
+double slowing_speed(double last_published_mps, double elapsed_s, double stop_ramp_mps2,
+                     double speed_floor_mps, double v_cap_mps);
+
+// Where the speed ramp restarts after a tick gap longer than gap_reset_s (PLAN_PNP P3): from the
+// gated /drive speed when the planner holds a fresh gated message that arrived after its last
+// publish (the gate's output after the gap began; 0 if its watchdog braked), never above the last
+// published speed; from 0 otherwise or when the last published speed was not forward. The
+// planner's follow rule then keeps the next request within what the gate grows in one cycle from
+// that output.
+double gap_restart_speed(double last_published_mps, bool gated_fresh, double gated_speed_mps);
+
+// Which part of the track confidence holds it under 1 (PlannerTiming.confidence_binding).
+enum class ConfidenceBinding : std::uint8_t {
+  kNone = 0,        // confidence 1
+  kNoTrack = 1,     // no usable track: missing, fails the contract, not finite, not projected
+  kIntrusion = 2,   // the intrusion fraction ramp is the lowest
+  kResidual = 3,    // the boundary residual ramp
+  kValidCount = 4,  // the valid station count ramp
+  kAge = 5,         // the track age ramp
+  kRise = 6,        // the raw confidence is higher: the rise limit holds it
+};
+
+// The binding part of a confidence `c` the planner used, given the raw value c_raw it came from
+// (track_confidence_raw, or 0 when the track could not be projected). Ties go in the order
+// intrusion, residual, valid count, age.
+ConfidenceBinding confidence_binding(const TrackSummary& t, double now_s, const LogicParams& p,
+                                     double c_raw, double c);
 
 // What goes on /drive_raw for a state. For Driving the solver command is sanitised (finite,
 // speed in [0, v_cap], steering in [steer_min, steer_max]); Blocked takes the given steering with
@@ -297,6 +337,17 @@ enum class BlockReason : std::uint8_t {
   GateRefusing = 4,
   RecoveryExhausted = 5,
 };
+
+// Slowing instead of BLOCKED (see LogicParams::blocked_hold_s): true when the reason is
+// BelowSpeedFloor from a solved plan (not `no_plan`), the slowing itself is clear (`slow_clear`:
+// the planner rolled out the ramp it would command, down to the floor for blocked_hold_s and 0
+// after, with the plan's steering, and it does not collide; a cap under the floor is never clear),
+// the wheel speed is fresh, finite and at least the floor (a floor of 0 never slows), and the
+// reason has held less than blocked_hold_s. A plan that stands because moving would hit something
+// is therefore still BLOCKED at once.
+bool slowing_instead_of_blocked(BlockReason reason, bool no_plan, bool slow_clear,
+                                double reason_held_s, bool wheel_fresh, double wheel_speed_mps,
+                                double speed_floor_mps, double blocked_hold_s);
 
 struct DrivabilityParams {
   double stall_wheel_speed_mps = 0.03;  // wheel speed under this ...

@@ -323,7 +323,10 @@ SolveReport Planner::solve_impl(const TickInput& in) {
   plan_valid_ = false;
   const double floor_mps = cfg_.mppi.speed_floor_mps;
   bool plan_moves = false;
+  bool slowing = false;
+  bool slow_clear = false;  // the slowing ramp of this tick does not collide (see below)
   bool solver_ran = false;
+  out.speed_floor_mps = floor_mps;
   if (gate.may_solve) {
     // Track confidence: how far the track prior is trusted. A track that cannot be projected
     // counts as none.
@@ -335,6 +338,7 @@ SolveReport Planner::solve_impl(const TickInput& in) {
     if (!track_ok) c_raw = 0.0;
     confidence_ = track_confidence(c_raw, confidence_, tick, lg.conf_rise_per_s);
     if (!track_ok) confidence_ = 0.0;
+    out.confidence_binding = confidence_binding(li.track, now, lg, c_raw, confidence_);
     const bool has_free = in.freespace != nullptr && in.freespace->valid();
     ego_pose_ = ego_.relative_pose(in.scan_stamp_s, now);
     if (has_free) {
@@ -401,6 +405,10 @@ SolveReport Planner::solve_impl(const TickInput& in) {
       out.unchecked_final_collided = so.unchecked_final_collided;
       cost_terms_array(so.final_cost, out.cost_terms.data());
       out.speed_limiter = so.speed_limiter;
+      out.best_move_cost = so.best_move_cost;
+      out.best_still_cost = so.best_still_cost;
+      out.clean_move = so.clean_move;
+      out.clean_still = so.clean_still;
       if (so.speed_limiter == SpeedLimiter::kCap && confidence_ < 1.0 &&
           v_cap < speed_cap(lg, li, 1.0) - 1e-9) {
         // The cap is below what full track confidence would allow: the track's validity, not the
@@ -412,6 +420,26 @@ SolveReport Planner::solve_impl(const TickInput& in) {
       di.all_collide = so.all_collide;
       di.plan_speed_mps = so.plan_speed_mps;
       plan_moves = so.plan_speed_mps >= std::max(floor_mps, 1e-3);
+      if (!plan_moves && !so.all_collide && lg.blocked_hold_s > 0.0 && v_cap >= floor_mps &&
+          sh.last_published.speed_mps > 0.0) {
+        // What slowing would command (slowing_speed down to the floor for the whole hold, then
+        // 0), with the plan's steering, rolled out like a sample: slowing is allowed only when it
+        // is clear. A plan that stands because every way forward hits something stays BLOCKED.
+        const std::vector<Control>& mean = solver_.mean_sequence();
+        const int n = std::min<int>(horizon_, static_cast<int>(mean.size()));
+        const double v0 = std::min(sh.last_published.speed_mps, v_cap);
+        for (int k = 0; k < n; ++k) {
+          const double t_end = (k + 1) * plan_dt_s_;
+          const double v = t_end <= lg.blocked_hold_s + 1e-9
+                               ? slowing_speed(v0, t_end, lg.stop_ramp_mps2, floor_mps, v_cap)
+                               : 0.0;
+          slow_seq_[static_cast<std::size_t>(k)] =
+              Control{v, mean[static_cast<std::size_t>(k)].steering_cmd};
+        }
+        CostBreakdown bd;
+        const double j = solver_.evaluate_sequence(si, slow_seq_.data(), &bd);
+        slow_clear = n == horizon_ && std::isfinite(j) && !bd.collided;
+      }
       bool halved = false;
       solver_.set_samples(budget_.update(out.solve_time_s, &halved));
       out.samples_halved = halved;
@@ -449,6 +477,15 @@ SolveReport Planner::solve_impl(const TickInput& in) {
       } else if (ro.exhausted) {
         state = PlannerState::Blocked;
         reason = BlockReason::RecoveryExhausted;
+      } else if (slowing_instead_of_blocked(reason, di.no_plan, slow_clear,
+                                            drivability_.held_s(reason), odom_fresh,
+                                            in.wheel_speed_mps, floor_mps, lg.blocked_hold_s)) {
+        // A plan under the floor while the wheels still turn above it: slow down along the plan's
+        // steering instead of a zero command (PLAN_PNP P3). BLOCKED follows once the wheels are
+        // under the floor or the hold has run out.
+        state = PlannerState::Driving;
+        reason = BlockReason::None;
+        slowing = true;
       } else {
         state = reason == BlockReason::None ? PlannerState::Driving : PlannerState::Blocked;
       }
@@ -467,6 +504,7 @@ SolveReport Planner::solve_impl(const TickInput& in) {
   if (!plan_valid_) solver_.reset();
   out.track_confidence = confidence_;
   out.block_reason = reason;
+  out.slowing = slowing;
 
   // Consecutive on-time solves on the real inputs (the warm start gate reads the count).
   if (solver_ran && gap_ok) {
@@ -478,6 +516,7 @@ SolveReport Planner::solve_impl(const TickInput& in) {
 
   snap.state = state;
   snap.plan_moves = plan_moves;
+  snap.slowing = slowing;
   snap.hold = wanted;
   snap.use_sequence = plan_valid_ && state != PlannerState::Recovering &&
                       (state == PlannerState::Driving || state == PlannerState::Blocked ||
@@ -666,9 +705,16 @@ TickOutput Planner::publish_impl(const PublishInput& in) {
   out.elapsed_s = elapsed;
   out.plan_age_s = std::isfinite(age) ? age : 0.0;
   if (gap) {
-    // After a gap long enough for safety_node's watchdog to brake, its output is 0: restart the
-    // speed ramp from there (a start from rest) rather than step from the old speed.
-    last_published_.speed_mps = 0.0;
+    // After a gap long enough for safety_node's watchdog to brake, its output may be 0. The ramp
+    // restarts from what the gate output after the gap began, when a fresh gated message that
+    // arrived after the last publish says so (0 if the watchdog braked), and from 0 otherwise,
+    // never from the old speed itself (PLAN_PNP P3: a 71 ms tick with no brake cut 1.16 m/s to
+    // 0.08). The follow rule below keeps the request within one gate cycle of growth over it.
+    const bool gated_fresh = finite_now && in.has_gated && std::isfinite(in.gated_stamp_s) &&
+                             !is_stale(now, in.gated_stamp_s, lg.gated_timeout_s) &&
+                             in.gated_stamp_s >= last_real_s_;
+    last_published_.speed_mps =
+        gap_restart_speed(last_published_.speed_mps, gated_fresh, in.gated_speed_mps);
     out.gap_reset = true;
   }
   if (first && !have_starting_since_) {
@@ -791,8 +837,15 @@ TickOutput Planner::publish_impl(const PublishInput& in) {
             : steer_lp_;
     // A plan that moves (its mean speed over the first 0.5 s is at least the floor) is commanded
     // at least the floor from the first step, so Driving never publishes 0 for a moving plan.
-    const double moving_min = (have_snap && snap.plan_moves) ? std::max(floor_mps, 1e-3) : 0.0;
-    c.speed_mps = snap_speed(std::max(c.speed_mps, moving_min), floor_mps, v_cap);
+    if (have_snap && snap.slowing) {
+      // Slowing: down from the last published speed at stop_ramp_mps2, never under the floor
+      // while it lasts (the solve side ends it at the floor or after blocked_hold_s).
+      c.speed_mps =
+          slowing_speed(last_published_.speed_mps, elapsed, lg.stop_ramp_mps2, floor_mps, v_cap);
+    } else {
+      const double moving_min = (have_snap && snap.plan_moves) ? std::max(floor_mps, 1e-3) : 0.0;
+      c.speed_mps = snap_speed(std::max(c.speed_mps, moving_min), floor_mps, v_cap);
+    }
   } else {
     steer_lp_valid_ = false;
   }
@@ -819,6 +872,7 @@ TickOutput Planner::publish_impl(const PublishInput& in) {
 
   out.state = state;
   out.cmd = c;
+  out.slowing = state == PlannerState::Driving && have_snap && snap.slowing;
   out.plan_stale = stale;
   if (stale) out.v_cap_mps = 0.0;
   out.est_steering_rad = [&] {

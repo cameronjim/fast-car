@@ -132,6 +132,7 @@ def _describe_laps(params: dict[str, Any]) -> str:
         ("driving_reference", "driving_reference"),
         ("adaptation", "dynamics_adaptation"),
         ("rt_sched", "rt_sched"),
+        ("recovery_off", "recovery_off"),
     ):
         if lap.get(key):
             text += f" {label}"
@@ -1041,6 +1042,7 @@ class Controller:
         pnp_driving_reference: Any = False,
         pnp_dynamics_adaptation: Any = False,
         pnp_rt_sched: Any = False,
+        pnp_recovery_off: Any = False,
         max_speed_mps: float | None = None,
         min_speed_mps: float | None = None,
         a_lat_max_mps2: float | None = None,
@@ -1102,6 +1104,7 @@ class Controller:
                         pnp_driving_reference,
                         pnp_dynamics_adaptation,
                         pnp_rt_sched,
+                        pnp_recovery_off,
                     ),
                 )
                 params.update(resolved)
@@ -1399,7 +1402,9 @@ class Controller:
             driving_reference,
             adaptation,
             rt_sched,
+            *rest,
         ) = lap
+        recovery_off = rest[0] if rest else False
         if shadow and (not isinstance(shadow, str) or shadow not in status["perception"]):
             raise ActionError(
                 f"unknown shadow perception bundle {shadow!r} "
@@ -1423,6 +1428,7 @@ class Controller:
             driving_reference=driving_reference,
             dynamics_adaptation=adaptation,
             rt_sched=rt_sched,
+            recovery_off=recovery_off,
             shadow_container_path=cmd.container_path(self.s.repo_dir, models / shadow)
             if shadow
             else "",
@@ -1470,6 +1476,7 @@ class Controller:
                     "driving_reference": driving_reference,
                     "adaptation": adaptation,
                     "rt_sched": rt_sched,
+                    "recovery_off": recovery_off,
                 },
             },
         )
@@ -1783,6 +1790,7 @@ class Controller:
                     driving_reference=n.driving_reference,
                     dynamics_adaptation=n.dynamics_adaptation,
                     rt_sched=n.rt_sched,
+                    recovery_off=n.recovery_off,
                     shadow_container_path=shadow if n.shadow_perception else "",
                 ),
                 driving if n.backend == "net" and n.perception else "",

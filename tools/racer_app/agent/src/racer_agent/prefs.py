@@ -67,6 +67,8 @@ class PnpPrefs(_Strict):
     driving_reference: bool = False
     dynamics_adaptation: bool = False
     rt_sched: bool = False
+    # PLAN_PNP P3: true sends recovery_enabled:=false (no automatic reverse; the Lean preset).
+    recovery_off: bool = False
 
 
 class TrackerPrefs(_Strict):

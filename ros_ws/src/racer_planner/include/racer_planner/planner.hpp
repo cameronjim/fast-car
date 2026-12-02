@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -124,7 +125,9 @@ struct TickOutput {
   double freespace_reach_m = 0.0;
   BlockReason block_reason = BlockReason::None;
   int recovery_attempts = 0;
-  bool gap_reset = false;  // the tick after a stall: the speed ramp restarted from zero
+  // The tick after a stall: the speed ramp restarted from gap_restart_speed (the fresh gated speed,
+  // or zero), not from the last published speed.
+  bool gap_reset = false;
   // Timing of the publish side.
   bool bunched = false;     // arrived under half a tick after the last publish: republished it
   bool plan_stale = false;  // the snapshot was too old for a moving state: speed 0, FAULT
@@ -143,6 +146,16 @@ struct TickOutput {
   bool unchecked_final_collided = false;            // M-C1, see SolveOutput
   std::array<double, kCostTermCount> cost_terms{};  // of the final sequence, kCostTermCount order
   SpeedLimiter speed_limiter = SpeedLimiter::kNone;
+  // PLAN_PNP P3. slowing: Driving with a plan under the floor while the wheels still turn above it
+  // (LogicParams::blocked_hold_s); the command ramps down at stop_ramp_mps2. The stand or move
+  // diagnostics of the solve (SolveOutput), the speed floor in use and what binds the confidence.
+  bool slowing = false;
+  double best_move_cost = std::numeric_limits<double>::quiet_NaN();
+  double best_still_cost = std::numeric_limits<double>::quiet_NaN();
+  int clean_move = 0;
+  int clean_still = 0;
+  double speed_floor_mps = 0.0;
+  ConfidenceBinding confidence_binding = ConfidenceBinding::kNoTrack;
 };
 
 struct SolveReport {
@@ -163,6 +176,7 @@ struct PlanSnapshot {
   bool internal_fault = false;                  // Fault from an exception: 0, 0
   bool use_sequence = false;                    // seq is the plan; otherwise hold is
   bool plan_moves = false;
+  bool slowing = false;  // Driving with a plan under the floor: the speed ramps down (TickOutput)
   int n = 0;
   double dt_s = 0.05;
   double plan_time_s = 0.0;  // the time of the inputs the plan was made for
@@ -283,6 +297,7 @@ class Planner {
   int solve_good_ticks_ = 0;
   Pose2 ego_pose_;
   bool plan_valid_ = false;
+  std::array<Control, kMaxPlanSteps> slow_seq_{};  // the slowing ramp checked for collision
   // Online speed adaptation: the estimator, the shadow models at the control tick (one with the
   // current correction, one without), and the open comparison window.
   SpeedAdaptation adapt_;

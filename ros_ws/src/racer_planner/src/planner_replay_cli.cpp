@@ -143,6 +143,9 @@ std::map<std::string, Param> default_params() {
   d("speed_floor_margin_mps", mp.speed_floor_margin_mps, 0.0, 0.5);
   d("steer_output_hysteresis_rad", lg.steer_output_hysteresis_rad, 0.0, 0.02);
   d("gap_reset_s", lg.gap_reset_s, 0.0, 0.058);
+  d("stop_ramp_mps2", lg.stop_ramp_mps2, 0.1, 20.0);
+  d("blocked_hold_s", lg.blocked_hold_s, 0.0, 2.0);
+  i("recovery_enabled", cfg.recovery.enabled ? 1 : 0, 0, 1);
   d("stall_hold_s", cfg.drivability.stall_hold_s, 0.5, 600.0);
   d("gate_hold_s", cfg.drivability.gate_hold_s, 0.2, 600.0);
   d("recover_distance_m", cfg.recovery.recover_distance_m, 0.1, 1.0);
@@ -234,9 +237,12 @@ PlannerConfig config_from(const std::map<std::string, Param>& params) {
   lg.rate_limit_fraction = v("rate_limit_fraction");
   lg.steer_output_hysteresis_rad = v("steer_output_hysteresis_rad");
   lg.gap_reset_s = v("gap_reset_s");
+  lg.stop_ramp_mps2 = v("stop_ramp_mps2");
+  lg.blocked_hold_s = v("blocked_hold_s");
   cfg.drivability.stall_hold_s = v("stall_hold_s");
   cfg.drivability.gate_hold_s = v("gate_hold_s");
   RecoveryParams& rc = cfg.recovery;
+  rc.enabled = v("recovery_enabled") != 0.0;
   rc.recover_distance_m = v("recover_distance_m");
   rc.recover_speed_mps = v("recover_speed_mps");
   rc.recover_max_s = v("recover_max_s");
@@ -449,7 +455,7 @@ int main(int argc, char** argv) {
          "freespace_goal_x_m,freespace_goal_y_m,freespace_reach_m,block_reason,recovery_attempts,"
          "elapsed_s,bunched,plan_stale,gap_reset,start_missing,steer_step_rad,steer_allow_rad,"
          "speed_up_step_mps,speed_allow_mps,slew_violation,final_sequence,unchecked_final_collided,"
-         "speed_limiter,track_bridged\n";
+         "speed_limiter,track_bridged,slowing,best_move_cost,best_still_cost,confidence_binding\n";
   // The elapsed-time check (design 14.7): between two consecutive publishes the steering may move
   // by at most f * steering_rate * dt and the speed magnitude grow by at most f * max_accel * dt,
   // dt the real time between the two ticks (not clamped to a tick). One row per tick; the first
@@ -596,7 +602,9 @@ int main(int argc, char** argv) {
           << csv_number(speed_allow) << ',' << (violation ? 1 : 0) << ','
           << (o.has_final_sequence ? static_cast<int>(o.final_sequence) : -1) << ','
           << (o.unchecked_final_collided ? 1 : 0) << ',' << static_cast<int>(o.speed_limiter) << ','
-          << (o.track_bridged ? 1 : 0) << '\n';
+          << (o.track_bridged ? 1 : 0) << ',' << (o.slowing ? 1 : 0) << ','
+          << csv_number(o.best_move_cost) << ',' << csv_number(o.best_still_cost) << ','
+          << static_cast<int>(o.confidence_binding) << '\n';
       last_published_speed = o.cmd.speed_mps;
       last_published_steering = o.cmd.steering_rad;
     } else {

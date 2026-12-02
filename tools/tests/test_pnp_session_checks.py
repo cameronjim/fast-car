@@ -839,3 +839,52 @@ def test_1130_cut_the_two_wheel_locks_at_the_lap_bound(real1130: dict[str, Any])
         first = run["blocked_episodes"]["episodes"][0]
         assert first["t_s"] == pytest.approx(_bag_s(real1130, t_block), abs=0.02)
         assert first["limiter_before"] == "lap_bound"
+
+
+# ---- P3 of docs/research/PLAN_PNP.md ----------------------------------------------------------------
+
+
+def _p3_timing(b: Bag, t0: float, t1: float, slowing: set[int], binding: dict[int, int]) -> None:
+    """P3 timing messages at 50 Hz over [t0, t1], one per planner cycle."""
+    for k in range(round((t1 - t0) / DT) + 1):
+        t = t0 + k * DT
+        cycle = round(t / DT) + 1
+        b.add(
+            t + 0.0005,
+            sc.TOPIC_TIMING,
+            SimpleNamespace(
+                cycle=cycle, speed_limiter=1, slowing=cycle in slowing,
+                confidence_binding=binding.get(cycle, 0),
+            ),
+        )  # fmt: skip
+
+
+def test_stop_check_counts_moving_blocks_reverses_slowing_and_the_binding_ramp() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0)
+    _set_planner(b, 2.0, 2.1, state=sc.STATE_BLOCKED, block_reason=2, est_speed_mps=0.6)
+    _set_planner(b, 3.0, 3.1, state=sc.STATE_BLOCKED, block_reason=2, est_speed_mps=0.1)
+    _set_planner(b, 4.0, 4.06, state=7, cmd_speed_mps=-0.3)
+    _set_planner(b, 6.0, 6.1, track_confidence=0.7)
+    c = {round(t / DT) + 1 for t in (6.0, 6.02, 6.04, 6.06, 6.08)}
+    binding = {x: 5 for x in c} | {round(6.08 / DT) + 1: 2}
+    slow = {round(t / DT) + 1 for t in (8.0, 8.02, 8.04, 9.0)}
+    _p3_timing(b, 0.0, 10.0, slow, binding)
+    st = sc.stop_check(b.data(), 0.0, 10.0)
+    assert st["blocked_moving_ticks"] == 5  # not the 5 at 0.1 m/s
+    assert st["reverse_commands"] == 3
+    assert st["slowing_ticks"] == 4 and st["slowing_episodes"] == 2
+    assert st["confidence_binding"] == {"age": 4, "intrusion": 1}
+    text = "\n".join(sc._p1_lines(sc.run_block(b.data(), 1, 0.0, 10.0)))
+    assert "Stop check (P3): BLOCKED ticks at speed over 0.3 m/s 5, reverse commands 3;" in text
+    assert "slowing 4 ticks in 2 episodes; confidence under 1 held by age 4, intrusion 1." in text
+
+
+def test_stop_check_on_a_bag_from_before_p3_says_so() -> None:
+    b = Bag()
+    b.drive(0.0, 2.0)
+    b.timing(0.5, round(0.5 / DT) + 1, 1)
+    st = sc.stop_check(b.data(), 0.0, 2.0)
+    assert st["slowing_ticks"] is None and st["confidence_binding"] is None
+    text = "\n".join(sc._p1_lines(sc.run_block(b.data(), 1, 0.0, 2.0)))
+    assert "slowing and confidence binding not in this bag (before P3)" in text

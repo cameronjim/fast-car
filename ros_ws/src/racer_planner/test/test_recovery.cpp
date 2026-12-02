@@ -143,6 +143,24 @@ TEST(RecoveryPlan, WithoutAFieldTheScoreIsTheClearance) {
 // ---------------------------------------------------------------------------------------------
 // The state machine
 
+TEST(Recovery, DisabledNeverStartsPlansOrExhausts) {
+  const Scene s = nose_in(0.12);
+  RecoveryParams p = params();
+  p.enabled = false;
+  Recovery rec(p, s.g, 0.23);
+  for (auto reason : {BlockReason::AllCollide, BlockReason::BelowSpeedFloor,
+                      BlockReason::WheelStalled, BlockReason::GateRefusing}) {
+    for (int i = 0; i < 300; ++i) {
+      const RecoveryOutput o = rec.update(stuck(s, 10.0 + 0.02 * i, reason, 0.02 * i + 5.0));
+      EXPECT_FALSE(o.active);
+      EXPECT_FALSE(o.exhausted);
+      EXPECT_EQ(o.cmd.speed_mps, 0.0);
+      EXPECT_EQ(o.attempts, 0);
+    }
+    EXPECT_EQ(rec.phase(), RecoveryPhase::Idle);
+  }
+}
+
 TEST(Recovery, StartsOnlyAfterTheHoldOfItsReason) {
   const Scene s = nose_in(0.12);
   struct Row {
@@ -559,6 +577,42 @@ TEST(PlannerRecovery, NoseInToAWallBlocksThenReversesThenGoesBackToThePlan) {
   EXPECT_EQ(outs.back().recovery_attempts, 3);
   EXPECT_EQ(outs.back().state, PlannerState::Blocked);
   EXPECT_EQ(outs.back().block_reason, BlockReason::RecoveryExhausted);
+}
+
+// recovery_enabled false (the lean profile): nose in to the wall, BLOCKED with reason 2 for good,
+// never a reverse command.
+TEST(PlannerRecovery, DisabledStaysBlockedAndNeverReverses) {
+  PlannerConfig cfg = planner_config();
+  cfg.recovery.enabled = false;
+  VehicleGeometry g = test::binding_geometry();
+  Scene scene = nose_in(0.10);
+  DynamicsParams d = test::plain_dynamics();
+  d.nominal.speed_deadband_mps = 0.2;
+  Planner planner(cfg, d, g);
+  double now = 100.0, last = 0.0;
+  int blocked = 0;
+  for (int i = 0; i < 600; ++i, now += 0.02) {
+    TickInput in;
+    in.now_s = now;
+    in.has_odom = true;
+    in.odom_stamp_s = now;
+    in.wheel_speed_mps = 0.0;
+    in.has_scan = true;
+    in.scan_stamp_s = now - 0.05;
+    in.field = &scene.field;
+    in.freespace = &scene.fs;
+    in.has_gated = true;
+    in.gated_stamp_s = now;
+    in.gated_speed_mps = last;
+    const TickOutput o = planner.tick(in);
+    last = o.cmd.speed_mps;
+    EXPECT_NE(o.state, PlannerState::Recovering) << i;
+    EXPECT_GE(o.cmd.speed_mps, 0.0) << i;
+    EXPECT_EQ(o.recovery_attempts, 0) << i;
+    EXPECT_NE(o.block_reason, BlockReason::RecoveryExhausted) << i;
+    if (o.state == PlannerState::Blocked) ++blocked;
+  }
+  EXPECT_GT(blocked, 500);
 }
 
 TEST(PlannerRecovery, TheGateRefusingTheReverseAbortsAndTheCarStaysPut) {

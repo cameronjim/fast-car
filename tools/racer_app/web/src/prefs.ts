@@ -40,6 +40,7 @@ export const DEFAULT_PREFS: Prefs = {
     driving_reference: false,
     dynamics_adaptation: false,
     rt_sched: false,
+    recovery_off: false,
   },
   tracker: { raceline: "" },
 };
@@ -138,6 +139,7 @@ export function prototypePatch(options: Options | null): Partial<Prefs["pnp"]> {
     driving_reference: false,
     dynamics_adaptation: false,
     rt_sched: false,
+    recovery_off: false,
   };
 }
 
@@ -178,6 +180,7 @@ export function leanPatch(options: Options | null): Partial<Prefs["pnp"]> {
     driving_reference: false,
     dynamics_adaptation: false,
     rt_sched: false,
+    recovery_off: true,
   };
 }
 
@@ -376,6 +379,7 @@ export function pnpBody(p: Prefs, options: Options | null) {
     pnp_driving_reference: n.driving_reference ? true : undefined,
     pnp_dynamics_adaptation: n.dynamics_adaptation ? true : undefined,
     pnp_rt_sched: n.rt_sched ? true : undefined,
+    pnp_recovery_off: n.recovery_off ? true : undefined,
     ...(ratioSent(n) ? { pnp_lap_length_ratio_min: n.lap_length_ratio_min, pnp_lap_length_ratio_max: n.lap_length_ratio_max } : {}),
   };
 }
@@ -444,6 +448,7 @@ export function pnpSummary(p: Prefs, options: Options | null = null): string {
   if (n.driving_reference) parts.push("driving reference");
   if (n.dynamics_adaptation) parts.push("adaptation");
   if (n.rt_sched) parts.push("rt_sched");
+  if (n.recovery_off) parts.push("no reverse");
   const shadow = pnpBody(p, options).pnp_shadow_perception;
   if (shadow) parts.push(`shadow ${shadow}`);
   return parts.join(", ");

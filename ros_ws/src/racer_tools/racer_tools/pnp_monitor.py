@@ -9,7 +9,9 @@ Inputs, as the node hands them over (attribute access, so the tests use plain na
 
 * PlannerStatus (`/pnp/planner/status`): state, block reason, commanded and estimated speed, cap,
   samples, solve time, track age and confidence, clearance, collision fraction, cycle;
-* PlannerTiming (`/pnp/planner/timing`): the speed limiter and the final sequence;
+* PlannerTiming (`/pnp/planner/timing`): the speed limiter and the final sequence, and (PLAN_PNP
+  P3) whether the planner is slowing, what holds the track confidence, the speed floor and the
+  best moving and standing costs;
 * the perception node's JSON status (`/pnp/perception/status`, 1 Hz);
 * the lap node's JSON status (`/pnp/lap/status`, 1 Hz) and its LapGuidance (`/pnp/lap/guidance`);
 * the camera lap counter's JSON status (`/lap/status`, 1 Hz);
@@ -48,6 +50,15 @@ BLOCK_NAMES = {
     3: "wheel_stalled",
     4: "gate_refusing",
     5: "recovery_exhausted",
+}
+BINDING_NAMES = {
+    0: "none",
+    1: "no_track",
+    2: "intrusion",
+    3: "residual",
+    4: "valid_count",
+    5: "age",
+    6: "rise",
 }
 LIMITER_NAMES = {
     0: "none",
@@ -152,9 +163,15 @@ class Monitor:
     def on_timing(self, msg: Any, now_s: float) -> None:
         lim = int(msg.speed_limiter)
         fin = int(msg.final_sequence)
+        bind = int(getattr(msg, "confidence_binding", 0))
         self._timing = {
             "limiter": LIMITER_NAMES.get(lim, str(lim)),
             "final_sequence": FINAL_NAMES.get(fin, str(fin)),
+            "slowing": bool(getattr(msg, "slowing", False)),
+            "conf_binding": BINDING_NAMES.get(bind, str(bind)),
+            "floor_mps": _round(getattr(msg, "speed_floor_mps", math.nan)),
+            "move_cost": _round(getattr(msg, "best_move_cost", math.nan)),
+            "still_cost": _round(getattr(msg, "best_still_cost", math.nan)),
         }
         self._t["timing"] = now_s
 
@@ -292,13 +309,17 @@ class Monitor:
         state = p.get("state", "-")
         if state == "BLOCKED":
             state += f"({p.get('block_reason')})"
+        elif state == "DRIVING" and tm.get("slowing"):
+            state += "(slowing)"
+        binding = tm.get("conf_binding")
         engages = " ".join(f"{k}:{v}" for k, v in snap["safety"]["engages"].items()) or "none"
         return (
             f"{state} v {f(p.get('speed_mps'))}/{f(p.get('cap_mps'))} cmd {f(p.get('cmd_mps'))} "
             f"lim {tm.get('limiter', '-')} | samples {p.get('samples', '-')} solve "
             f"{f(p.get('solve_ms'), '.1f')}/{f(p.get('solve_ms_max_1s'), '.1f')} ms cuts "
             f"{p['sample_decreases']} blocked {p['blocked_ticks_1s']} restarts {p['restarts']} | "
-            f"track age {f(p.get('track_age_s'))} conf {f(p.get('track_conf'))} | perception "
+            f"track age {f(p.get('track_age_s'))} conf {f(p.get('track_conf'))}"
+            f"{'' if binding in (None, 'none') else f' ({binding})'} | perception "
             f"{pe.get('backend', '-')} {f(pe.get('latency_ms_p50'), '.1f')} ms | lap "
             f"{la.get('lap', '-')} {la.get('mode', '-')} cap {f(la.get('v_cap_mps'))} guide "
             f"{f(g.get('v_cap_mps'))} resets {la.get('resets', '-')} missed "

@@ -77,12 +77,25 @@ def test_fixture_is_small_and_has_the_cuts() -> None:
 
 @pytest.mark.parametrize("name", REPRODUCED)
 def test_without_the_bridge_the_replay_brakes_where_the_car_did(name: str, tmp_path: Path) -> None:
-    rows = replay(name, tmp_path, track_bridge=False)
+    # blocked_hold_s 0: BLOCKED at once on a plan under the floor, as the car's planner did then
+    # (PLAN_PNP P3 made it slowing while the wheels turn; the next test)
+    rows = replay(name, tmp_path, track_bridge=False, blocked_hold_s=0.0)
     m = near(rows, BLIPS[name])
     blocked = m & (rows["state"] == BLOCKED) & (rows["block_reason"] == BELOW_SPEED_FLOOR)
     assert blocked.any(), "the fixture no longer shows the failure the bridge is for"
     assert rows["cmd_speed_mps"][m].min() == 0.0
     assert not rows["track_bridged"].any()
+
+
+@pytest.mark.parametrize("name", REPRODUCED)
+def test_without_the_bridge_p3_slows_instead_of_a_zero_command(name: str, tmp_path: Path) -> None:
+    # PLAN_PNP P3 on real frames: the same plan under the floor, with the wheels turning, is
+    # slowing (DRIVING, the command ramps down to the floor), never BLOCKED or a zero command
+    rows = replay(name, tmp_path, track_bridge=False)
+    m = near(rows, BLIPS[name])
+    assert rows["slowing"][m].any()
+    assert (rows["state"][m] == DRIVING).all()
+    assert rows["cmd_speed_mps"][m].min() > 0.0
 
 
 @pytest.mark.parametrize("name", sorted(BLIPS))

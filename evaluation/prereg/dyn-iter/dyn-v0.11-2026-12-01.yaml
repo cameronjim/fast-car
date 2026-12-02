@@ -1,0 +1,58 @@
+# Rule of dyn-v0.11, the first version of the second dynamics iteration (owner decision 45:
+# a learned bundle at least as accurate as dyn-v0.7p and cheap enough for 512 MPPI samples on the
+# Jetson). Unregistered development model. Written and committed BEFORE its one pass on H3
+# (training/racer_pnp_dynamics iter2_rule.py reads it and refuses a looser threshold).
+# Decisions are made on train and validation data only (iter2_roles.py).
+rule_id: dyn-v0.11-2026-12-01
+written: 2026-12-01
+reference: dyn-v0.7p-2026-11-24          # the prototype bundle, residual on
+also_reported: dyn-v0.1-2026-11-12       # for information only, decides nothing here
+
+candidate:
+  model_id: dyn-v0.11-2026-12-01
+  change: >-
+    dyn-v0.10's recipe (multi step residual with the learned contract 1 ground scale, bundle
+    1.2.0) on more data: dyn-v0.7p's 2026-11-15 and 2026-11-22 train and validation parts, every
+    part of the 2026-11-23 session (session 2; dyn-v0.7p trained on its train parts), and the train
+    and validation parts of the 2026-11-30 bag (session 3). Configs at width 8 and 16, with the yaw
+    term of the loss weighted 1, 2 or 3 (width 8) and 1 or 2 (width 16); seeds 0 and 1.
+  configs: [multi_step_from_one_capped_wd1e-2_gs_h8, multi_step_from_one_capped_wd1e-2_gs_h16, multi_step_from_one_capped_wd1e-2_gs_yaw2_h8, multi_step_from_one_capped_wd1e-2_gs_yaw2_h16, multi_step_from_one_capped_wd1e-2_gs_yaw3_h8]
+  shipping_from: [multi_step_from_one_capped_wd1e-2_gs_h8, multi_step_from_one_capped_wd1e-2_gs_yaw2_h8, multi_step_from_one_capped_wd1e-2_gs_yaw3_h8]
+  data: pnp2
+  seeds: [0, 1]
+  chosen_by: >-
+    iter2_rule.select on validation: among the width 8 configs (the only width near the solve
+    item; width bench before the fit: width 8 0.62, width 16 0.76 times dyn-v0.7p), the config
+    with the lowest mean over seeds of max(P1 ratio, Y1 ratio) to dyn-v0.7p, then its seed with the
+    lowest such ratio. Frontier (reported only): that seed of every config.
+  validity_v_max_mps: 1.3
+
+heldout:
+  decides: >-
+    H3, the last 40 percent (after a 2 s guard) of each 2026-11-30 run driven at the 1.3 m/s cap
+    (runs 2 to 4, all driven by dyn-v0.1), evaluation/prereg/dyn-iter/split-2026-11-30.yaml,
+    truth T2, read once in this version's pass
+  h3_times_scored_before_this_pass: 0
+  not_read: >-
+    H1 (GP2g-R held-out parts of 2026-11-22, scored 4 times by the first iteration) and H2
+    (dyn-v0.7p's 2026-11-15 development parts, read 6 times); neither is fitted on or scored here
+
+gate:
+  min_windows: 400                        # item 0, else INSUFFICIENT
+  max_p1_ratio: 1.0                       # item 1: macro P1 at 1.0 s / dyn-v0.7p's on H3
+  max_y1_ratio: 1.0                       # item 2: macro Y1 at 1.0 s / dyn-v0.7p's on H3
+  max_solve_ratio: 0.6                    # item 3: mppi_bench track c=1.0 solve p50, 512 samples, --fast-mlp --float32-mlp, ros-dev:ci arm64, / dyn-v0.7p's with the same flags (solve.json, measured before the pass)
+  sweep_samples: 100000                   # item 4: random sweep of the validity box, finite and bounded
+
+metrics:
+  horizon_s: 1.0
+  strata: assign_strata (direction from the measured heading x start speed bins), macro RMSE
+  reported_not_gated: [C1, A1, S1, per direction P1 and Y1, block bootstrap of the P1 and Y1 ratios]
+
+outcomes:
+  pass: >-
+    published as a candidate under car-data/pnp/models-candidate; the prototype default is NOT
+    changed here: the P1 Jetson load bench on the car decides
+  fail: >-
+    published as a candidate under car-data/pnp/models-candidate with its failed items; the
+    frontier table (accuracy against solve cost) goes to the owner

@@ -48,6 +48,7 @@ export class DemoRos implements RosSource {
   private mapSent = false;
   private lastCam = 0;
   private lastLap = 0;
+  private lastMonitor = 0;
 
   constructor(private car: DemoCar) {}
 
@@ -121,6 +122,10 @@ export class DemoRos implements RosSource {
           data: JSON.stringify({ state: "running", similarity: 0.91, laps: Math.floor(t / 14), last_lap_s: 13.8, best_lap_s: 13.2 }),
         });
       }
+      if (car.driveMode === "pnp" && now - this.lastMonitor > 200) {
+        this.lastMonitor = now;
+        this.emit(LIVE_TOPICS.monitor, { data: JSON.stringify(demoMonitor(t, speed)) });
+      }
       if (car.flags.localization === "true" || car.flags.mapping === "true" || driving) {
         if (!this.mapSent) {
           this.mapSent = true;
@@ -148,6 +153,24 @@ export class DemoRos implements RosSource {
       this.emit(CAMERA_CSI, { data: svgFrame("csi 0", 30, t + 3), mime: "image/svg+xml" });
     }
   }
+}
+
+/** A /pnp/monitor snapshot (pnp-monitor/1) for the demo's ML driver. */
+function demoMonitor(t: number, speed: number) {
+  const r = (x: number, nd = 2) => Number(x.toFixed(nd));
+  return {
+    schema: "pnp-monitor/1",
+    t,
+    planner: { state: "DRIVING", block_reason: "none", cmd_mps: r(speed + 0.05), speed_mps: r(speed), cap_mps: 1.3, samples: 512, solve_ms: r(9 + Math.sin(t) * 1.5), track_age_s: 0.04, track_conf: 0.92, age_s: 0.01, blocked_ticks_1s: 0, solve_ms_max_1s: 13.1, sample_decreases: 0, restarts: 0 },
+    timing: { limiter: "cap", final_sequence: "mean", age_s: 0.01 },
+    perception: { backend: "net", state: "ok", latency_ms_p50: 6.2, age_s: 0.4 },
+    laps: { mode: "v0", source: "camera", lap: Math.floor(t / 14) + 1, v_cap_mps: 1.1, missed_gates: 0, resets: 0, age_s: 0.5 },
+    guidance: { lap: Math.floor(t / 14) + 1, v_cap_mps: 1.1, stations: 120, age_s: 0.05 },
+    counter: { state: "running", laps: Math.floor(t / 14), similarity: 0.91, age_s: 0.5 },
+    safety: { engages: {}, last: null },
+    stale: [],
+    malformed: 0,
+  };
 }
 
 /** A ring-shaped track in an occupancy grid, 100 x 70 cells at 5 cm. */

@@ -141,6 +141,46 @@ export function prototypePatch(options: Options | null): Partial<Prefs["pnp"]> {
   };
 }
 
+/**
+ * The Lean preset (PLAN_PNP P1/P2, owner decisions 41 to 44): `PROFILES["lean"]` of pnp.launch.py,
+ * the stack of run 4 on 2026-11-30 with D v0. Like the Prototype preset the app never sends
+ * `profile:=lean`; it sends these values as explicit arguments (prefs.test.ts checks them against
+ * the launch file).
+ */
+export const LEAN = {
+  perception: "trackperc-v2-2026-11-14",
+  dynamics: "dyn-v0.1-2026-11-12",
+  v_max_mps: 1.3,
+  v_lap1_mps: 0.5,
+  lap_rate_hz: 30,
+} as const;
+
+/** The ML driver fields the Lean preset sets (the rest of the card is left as the owner had it). */
+export function leanPatch(options: Options | null): Partial<Prefs["pnp"]> {
+  const limit = pnpSpeedLimit({ dynamics: LEAN.dynamics }, options);
+  return {
+    backend: "net",
+    perception: LEAN.perception,
+    dynamics: LEAN.dynamics,
+    v_max_mps: Math.min(LEAN.v_max_mps, limit.max),
+    v_lap1_mps: LEAN.v_lap1_mps,
+    lap_memory: true,
+    lap_mode: "v0",
+    lap_source: "camera",
+    lap_counter: true,
+    require_lap_counter: false,
+    lap_rate_hz: LEAN.lap_rate_hz,
+    lap_length_ratio_min: RATIO_BAND.min,
+    lap_length_ratio_max: RATIO_BAND.max,
+    dv1_variant: "registered",
+    dynamics_fast_mlp: false,
+    dynamics_mlp_float32: false,
+    driving_reference: false,
+    dynamics_adaptation: false,
+    rt_sched: false,
+  };
+}
+
 /** The band owner decision 21 used on the car (2026-11-22): at least 0.75 and at most 1.5 times the reference. */
 export const RATIO_BAND = { min: 0.75, max: 1.5 } as const;
 
@@ -407,6 +447,19 @@ export function pnpSummary(p: Prefs, options: Options | null = null): string {
   const shadow = pnpBody(p, options).pnp_shadow_perception;
   if (shadow) parts.push(`shadow ${shadow}`);
   return parts.join(", ");
+}
+
+/**
+ * The tag the Drive tab's run header shows next to "ML driver": the lap learning in use and, for
+ * D v1, the selected variant ("D v1 K6"), from the saved settings the ML driver button sends.
+ * "" for any other mode or with lap learning off.
+ */
+export function runVariantTag(p: Prefs, mode: string | null): string {
+  if (!mode || !mode.replace(/ \(started from a terminal\)$/, "").startsWith("pnp")) return "";
+  const choice = lapChoice(p.pnp);
+  if (choice === "off") return "";
+  const label = LAP_CHOICES.find((c) => c.id === choice)?.label ?? choice;
+  return choice === "v1" ? `${label} ${p.pnp.dv1_variant}` : label;
 }
 
 export function trackerSummary(p: Prefs): string {

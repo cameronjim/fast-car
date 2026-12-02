@@ -12,6 +12,7 @@ import {
   pnpBody,
   pnpSummary,
   pnpWhy,
+  runVariantTag,
   stackBody,
   trackerBody,
   trackerSummary,
@@ -87,6 +88,7 @@ export function DriveTab() {
             {d.state === "running" || d.state === "idle" ? <span class="ldot pulse" /> : <Spinner />}
             <b>{d.state === "starting" ? "Starting" : d.state === "stopping" ? "Stopping" : "Driving"}</b>
             <span>{modeLabel(d.mode ?? external[0]?.mode ?? "")}</span>
+            {d.mode && runVariantTag(prefs, d.mode) && <span class="tag" title="From the saved Tune settings">{runVariantTag(prefs, d.mode)}</span>}
             {external.length > 0 && <span class="tag">terminal</span>}
           </div>
         )}

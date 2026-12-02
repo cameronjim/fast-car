@@ -170,7 +170,7 @@ export class DemoCar {
       { id: "safety", label: "Safety node", level: lvl(this.nodesUp), detail: this.nodesUp ? "/drive is being advertised (safety_node up)" : "nothing publishes /drive: safety_node is not up", required: true },
       { id: "lidar", label: "LiDAR", level: lvl(this.nodesUp), detail: this.nodesUp ? "/scan at 10.1 Hz" : "no /scan", required: true },
       { id: "vesc", label: "VESC", level: lvl(this.nodesUp), detail: this.nodesUp ? "telemetry fresh, no fault" : "no VESC telemetry (UART silent)", required: true },
-      { id: "battery", label: "Battery", level: this.nodesUp ? battLevel : "red", detail: this.nodesUp ? `${batt.toFixed(1)} V, ${(batt / 3).toFixed(2)} V per cell${this.lowBattery ? ", too low: charge it" : ""}` : "no VESC voltage reading", required: true },
+      { id: "battery", label: "Battery", level: this.nodesUp ? battLevel : "red", detail: this.nodesUp ? `VESC ${batt.toFixed(2)} V read 0.2 s ago, ${(batt / 3).toFixed(2)} V per cell (3S); green from 3.70, red under 3.50 V per cell${this.lowBattery ? ", too low: charge it" : ""}` : "no VESC voltage reading", required: true },
       { id: "disk", label: "Disk space", level: "green", detail: "142.0 GiB free", required: true },
       { id: "heartbeat", label: "Heartbeat service", level: "green", detail: "racer-heartbeat.service is active", required: true },
       { id: "temps", label: "Temperatures", level: "green", detail: "SoC 48 C, GPU 46 C", required: true },

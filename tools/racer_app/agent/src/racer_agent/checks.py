@@ -93,7 +93,12 @@ def check_battery(s: Snapshot, t: Thresholds) -> Check:
     if volts < t.min_plausible_pack_v:
         return Check("battery", label, RED, f"{volts:.1f} V: no pack on the VESC (USB powered?)")
     cell = round(volts / t.battery_cells, 3)  # rounded so 11.1 V is exactly 3.70 per cell
-    detail = f"{volts:.2f} V, {cell:.2f} V per cell ({t.battery_cells}S)"
+    # The raw VESC reading, its age, the per cell value and both thresholds (PLAN_PNP P2), so a
+    # charger reading can be set next to it (the calibration waits for those pairs).
+    detail = (
+        f"VESC {volts:.2f} V read {age:.1f} s ago, {cell:.2f} V per cell ({t.battery_cells}S); "
+        f"green from {t.cell_green_v:.2f}, red under {t.cell_red_v:.2f} V per cell"
+    )
     if cell > t.cell_max_v:
         return Check("battery", label, AMBER, detail + ", above a full cell: is this really 3S?")
     if cell >= t.cell_green_v:

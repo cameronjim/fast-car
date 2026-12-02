@@ -268,3 +268,12 @@ MPCC, path memory (shifting the line), new perception or dynamics training, any 
 10. **Deletion.** When may K1 to K6, the gate cost code and the LiDAR lap sources be deleted: at P7 as written, or kept behind switches?
 11. **Roadmap and paperwork.** Enter P1 to P10 in `claude-docs/01-roadmap.md` (currently no entry after 2026-11-18)? Do these phases use the one-page scorecard instead of a preregistration each? What happens to the two untracked `evaluation/prereg/pnp-v0.6-*.yaml` files and the unmerged `feat/dv1-b12` branch?
 12. **Start marker.** If P5 still misses crossings, is a printed marker at the start line acceptable, or does "no map" also mean no marker?
+
+## Amendment (owner decision 45, 2026-12-01)
+
+The full learned stack is the default, reversing the freeze in decision 42. `profile:=prototype` (net v2, learned
+dynamics dyn-v0.7p with fast_mlp and float32, D v1 K6, MPPI 512 samples) runs with `rt_sched` on and is what every car
+scorecard drives first; `lean` (dyn-v0.1, D v0) is the same-day baseline. The P1 load bench decides on the stand between
+dyn-v0.7p and dyn-v0.10. P4's lap memory fixes target D v1 (they live in `engine.py` already); its launch changes also go
+into `PROFILES["prototype"]` (`recovery_enabled` false, `v_lap1_mps` 0.9, cap step 0.2, `ttc_warning_zone_laps` 2,
+`reset_on_brake` false, `dynamics_mlp_float32` true).

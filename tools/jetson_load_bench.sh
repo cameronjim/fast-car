@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jetson load bench (docs/research/PLAN_PNP.md P1): the MPPI solve time under load, on the car.
 #
-#   tools/jetson_load_bench.sh [--bundle DIR] [--container NAME]
+#   tools/jetson_load_bench.sh [--bundle DIR] [--container NAME] [--fast-mlp] [--float32-mlp]
 #
 # Run on the Jetson with car-stack up on the stand (cameras, LiDAR and the recorder running), no
 # driving launch. It runs, inside the stack container,
@@ -20,6 +20,7 @@ set -euo pipefail
 
 BUNDLE="/workspace/data/pnp/models/dyn-v0.1-2026-11-12"
 CONTAINER="car-stack"
+MLP_FLAGS=""
 DOCKER="${DOCKER:-docker}"
 
 usage() {
@@ -30,6 +31,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) BUNDLE="${2:?--bundle needs a directory}"; shift 2 ;;
     --container) CONTAINER="${2:?--container needs a name}"; shift 2 ;;
+    --fast-mlp) MLP_FLAGS="$MLP_FLAGS --fast-mlp"; shift ;;
+    --float32-mlp) MLP_FLAGS="$MLP_FLAGS --float32-mlp"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "jetson_load_bench: unknown argument $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -53,11 +56,11 @@ for want in rosbag2_recorder sllidar_node camera_usb; do
   fi
 done
 echo "host load: $(uptime | sed 's/.*load average[s]*: //')"
-echo "bundle: $BUNDLE; budget: mppi_bench default (solve p99 12 ms, field p99 3 ms)"
+echo "bundle: $BUNDLE; mlp flags:${MLP_FLAGS:- none}; budget: mppi_bench default (solve p99 12 ms, field p99 3 ms)"
 
 set +e
 "$DOCKER" exec "$CONTAINER" bash -lc \
-  "$ROS && ros2 run racer_planner mppi_bench --bundle '$BUNDLE' --samples 512 --solves 2000 --background-load"
+  "$ROS && ros2 run racer_planner mppi_bench --bundle '$BUNDLE' --samples 512 --solves 2000 --background-load$MLP_FLAGS"
 code=$?
 set -e
 

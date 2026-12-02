@@ -70,6 +70,21 @@ def test_bundle_and_container_arguments(tmp_path: Path) -> None:
     assert "exec stack2 bash -lc" in calls and "--bundle '/m/dyn-x'" in calls
 
 
+def test_mlp_flags_pass_through_to_the_bench(tmp_path: Path) -> None:
+    r = _run(tmp_path, "--bundle", "/m/dyn-x", "--fast-mlp", "--float32-mlp")
+    assert r.returncode == 0, r.stderr
+    bench = [c for c in (tmp_path / "calls.log").read_text().splitlines() if "mppi_bench" in c]
+    assert "--background-load --fast-mlp --float32-mlp" in bench[0]
+    assert "mlp flags: --fast-mlp --float32-mlp" in r.stdout
+
+
+def test_no_mlp_flags_by_default(tmp_path: Path) -> None:
+    r = _run(tmp_path)
+    bench = [c for c in (tmp_path / "calls.log").read_text().splitlines() if "mppi_bench" in c]
+    assert "--fast-mlp" not in bench[0] and "--float32-mlp" not in bench[0]
+    assert "mlp flags: none" in r.stdout
+
+
 def test_a_stopped_stack_or_a_bad_argument_is_an_error(tmp_path: Path) -> None:
     r = _run(tmp_path, running="false")
     assert r.returncode == 2 and "VERDICT: ERROR" in r.stdout and "not running" in r.stderr

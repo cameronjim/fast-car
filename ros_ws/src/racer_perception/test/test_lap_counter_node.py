@@ -371,6 +371,32 @@ def test_driving_reference_event_names_the_reference_and_status_has_the_gate(mak
     assert h.events[0]["reference"] == "standing"
     assert h.spin_until(lambda: h.statuses and h.statuses[-1].get("driving_reference") is True)
     assert h.statuses[-1]["lap_gate_m"] == pytest.approx(0.8 * h.events[0]["distance_m"], abs=0.01)
+    # PLAN_PNP P5: every event says what placed it, the status carries the window and the misses
+    assert h.events[0]["anchor"] == "camera"
+    last = h.statuses[-1]
+    assert last["window_close_m"] == pytest.approx(1.25 * h.events[0]["distance_m"], abs=0.01)
+    assert last["missed_streak"] == 0 and last["missed_laps"] == 0
+
+
+def test_a_window_with_no_crossing_publishes_an_odometry_anchored_lap(make_harness):
+    # PLAN_PNP P5: lap 2 drives past 1.25 lap lengths seeing nothing like the start
+    h = make_harness(168, **{**_NO_GATES, "driving_reference": True})
+    assert h.connected()
+    _one_lap(h)
+    length = h.events[0]["distance_m"]
+    b, c = _texture(11), _texture(12)
+    x = 0.8
+    for i in range(16):
+        x += 0.1
+        h.odom(1.0, x)
+        h.frame(b if i % 2 else c)
+    assert h.spin_until(lambda: len(h.events) >= 2)
+    e = h.events[1]
+    assert e["lap"] == 2 and e["anchor"] == "odometry"
+    assert e["peak_similarity"] < 0.70
+    assert e["distance_m"] == pytest.approx(length, abs=0.11)  # at the expected line
+    assert h.spin_until(lambda: h.statuses and h.statuses[-1].get("missed_laps") == 1)
+    assert h.statuses[-1]["missed_streak"] == 1
 
 
 def test_a_gate_ratio_outside_zero_to_one_is_a_hard_refusal(make_harness):

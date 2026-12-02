@@ -664,6 +664,28 @@ def test_parse_event() -> None:
     assert got is not None and math.isnan(got[1])
 
 
+def test_parse_event_anchor() -> None:
+    from racer_laps.external_gate import parse_event_anchor
+
+    assert parse_event_anchor('{"lap":3,"crossing_time_s":1.0,"anchor":"odometry"}') == "odometry"
+    assert parse_event_anchor('{"lap":3,"crossing_time_s":1.0,"anchor":"camera"}') == "camera"
+    for none in ('{"lap":3,"crossing_time_s":1.0}', '{"anchor":3}', "not json", "[1]", ""):
+        assert parse_event_anchor(none) is None, none
+
+
+def test_an_odometry_anchored_event_is_doubtful_by_anchor_only() -> None:
+    """PLAN_PNP P5: everything else about the lap is fine."""
+    from racer_laps.external_gate import CAMERA_ONLY_REASONS, DOUBTFUL_REASONS
+
+    rig = Rig()
+    c = rig.event(LAP_M, 1, anchor="odometry")
+    assert c is not None and c.missed and c.reasons == ("anchor",)
+    assert rig.gate.confirmed == 0 and math.isnan(rig.gate.l_ref_m)  # not a reference lap
+    assert "anchor" in DOUBTFUL_REASONS and "anchor" in CAMERA_ONLY_REASONS
+    c = rig.event(2 * LAP_M, 2, anchor="camera")
+    assert c is not None and not c.missed and rig.gate.confirmed == 1
+
+
 def test_parse_status() -> None:
     from racer_laps.external_gate import parse_status_json
 

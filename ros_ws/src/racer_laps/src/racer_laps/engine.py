@@ -464,14 +464,16 @@ class LapMemory:
             self.gate.on_source_status(t_arrival_s, state, laps, similarity, camera)
 
     def on_lap_source_event(
-        self, t_arrival_s: float, lap_no: int, t_cross_s: float
+        self, t_arrival_s: float, lap_no: int, t_cross_s: float, anchor: str | None = None
     ) -> LapResult | None:
-        """One event of the source: arrival time, its number, its crossing time (the peak frame).
-        Returns the lap it closed (judged by `ExternalLapGate`), or None when it was rejected."""
+        """One event of the source: arrival time, its number, its crossing time (the peak frame)
+        and, from a counter with the P5 window rule, its `anchor` ("odometry": a missed crossing,
+        a doubtful lap). Returns the lap it closed (judged by `ExternalLapGate`), or None when it
+        was rejected."""
         gate = self.gate
         if not isinstance(gate, ExternalLapGate):
             return None
-        crossing = gate.on_event(t_arrival_s, lap_no, t_cross_s)
+        crossing = gate.on_event(t_arrival_s, lap_no, t_cross_s, anchor)
         if crossing is None:
             return None
         return self._close_station_lap(crossing)

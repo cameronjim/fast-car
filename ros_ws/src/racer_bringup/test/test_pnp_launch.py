@@ -1453,6 +1453,7 @@ def test_profile_prototype_sets_the_learned_defaults() -> None:
     assert float(c["v_lap1_mps"]) == 0.9 and float(c["v_max_mps"]) == 1.3
     assert float(c["v_cap_step_mps"]) == 0.2
     assert c["recovery_enabled"] == "false" and c["reset_on_brake"] == "false"
+    assert c["driving_reference"] == "true" and float(c["lap_gate_ratio"]) == 0.85  # P5
     # not part of the profile: rt_sched stays a launch argument (the app turns it on)
     assert c["rt_sched"] == "off" and c["deskew"] == "false" and c["lap_shadow"] == ""
 
@@ -1522,9 +1523,39 @@ def test_profile_lean_sets_its_defaults() -> None:
     assert float(c["v_cap_step_mps"]) == 0.2  # P4 (owner decision 43)
     assert c["recovery_enabled"] == "false"  # P3: no automatic reverse
     assert c["dynamics_mlp_float32"] == "false" and c["reset_on_brake"] == "false"
+    assert c["driving_reference"] == "true" and float(c["lap_gate_ratio"]) == 0.85  # P5
     # not part of the profile: rt_sched stays a launch argument
     assert c["rt_sched"] == "off" and c["dv1_variant"] == "registered"
     assert c["deskew"] == "false" and c["lap_shadow"] == "" and c["monitor"] == "true"
+
+
+@pytest.mark.parametrize("profile", ["prototype", "lean"])
+def test_profiles_turn_the_driving_reference_on_and_an_explicit_false_wins(profile) -> None:
+    # PLAN_PNP P5: the counter the profiles start runs the expected-line window
+    assert _declared_context(profile).launch_configurations["driving_reference"] == "true"
+    c = _declared_context(profile, driving_reference="false").launch_configurations
+    assert c["driving_reference"] == "false"
+    assert _declared_context("none").launch_configurations["driving_reference"] == "false"
+
+
+@pytest.mark.parametrize("profile", ["prototype", "lean"])
+def test_profile_counter_include_gets_the_driving_reference(monkeypatch, tmp_path, profile) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    monkeypatch.setattr(m, "lap_counter_in_graph", lambda *a, **k: False)
+    seen = {}
+    real = m.lap_counter_actions
+
+    def spy(require, rate_hz=15.0, driving_reference=False, lap_gate_ratio=0.85):
+        seen.update(rate_hz=rate_hz, driving_reference=driving_reference, ratio=lap_gate_ratio)
+        return real(require, rate_hz, driving_reference, lap_gate_ratio)
+
+    monkeypatch.setattr(m, "lap_counter_actions", spy)
+    context = _declared_context(
+        profile, dynamics_bundle=_bundle(tmp_path, v_max=1.5), params_file="", monitor="false"
+    )
+    m._make_actions(context)
+    assert seen == {"rate_hz": 30.0, "driving_reference": True, "ratio": 0.85}
 
 
 def test_profile_lean_explicit_arguments_win() -> None:

@@ -43,7 +43,11 @@ def test_prototype_maps_every_key_and_moves_the_bundles():
     assert value("--lap-memory") == "v1"
     # the camera has no sim counterpart: the simulator's oracle on simulated time stands in
     assert value("--lap-source") == "truth" and "--sim-time" in argv
-    assert notes["not_applied"] == {"lap_counter": "true", "lap_rate_hz": proto["lap_rate_hz"]}
+    assert notes["not_applied"] == {
+        "lap_counter": "true",
+        "lap_rate_hz": proto["lap_rate_hz"],
+        "driving_reference": "true",  # PLAN_PNP P5: the camera counter's, no camera in sim
+    }
 
 
 def test_lean_maps_every_key_with_no_learned_switch_and_d_v0():
@@ -63,7 +67,11 @@ def test_lean_maps_every_key_with_no_learned_switch_and_d_v0():
     i = argv.index("--lap-length-ratio")
     assert argv[i + 1 : i + 3] == ["0.75", "1.5"]
     assert value("--lap-source") == "truth" and "--sim-time" in argv
-    assert notes["not_applied"] == {"lap_counter": "true", "lap_rate_hz": "30.0"}
+    assert notes["not_applied"] == {
+        "lap_counter": "true",
+        "lap_rate_hz": "30.0",
+        "driving_reference": "true",
+    }
     assert "--no-recovery-enabled" in argv  # PLAN_PNP P3: no automatic reverse
 
 

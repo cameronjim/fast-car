@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -700,7 +701,7 @@ def test_best_lap_tracks_the_minimum_across_laps():
     assert d.events[-1].best_lap_s == pytest.approx(min(laps))
 
 
-# ------------------------------------------------- S4: driving reference and alias guard (L1, L2)
+# ------------------------------- S4 and P5: driving reference and expected-line window (L1, L2)
 #
 # These feed signatures straight in (update_signature): unit vectors in R^8 where coordinate 0 is
 # the standing reference, so a frame `sig(s)` has similarity s to it, and `sig(s, k)` with another
@@ -714,8 +715,17 @@ def sig(s: float, k: int = 1, axis: int = 0) -> np.ndarray:
     return v
 
 
+LOW = sig(0.2, 3)  # far from the start: similar to neither reference
+
+
+def at(s: float) -> np.ndarray:
+    """A frame with similarity s to the standing reference and 0.9 s to WinDrive's default
+    driving reference (sig(0.9)): s is what the counter sees."""
+    return sig(s, 4)
+
+
 class SigDrive:
-    """1 m/s, a frame every 0.1 s (0.1 m), odometry before each frame."""
+    """1 m/s, a frame every 0.1 s (0.1 m), odometry before each frame (the registered counter)."""
 
     def __init__(self, **kw):
         cfg = LapConfig(min_lap_time_s=1.0, min_lap_distance_m=1.0, start_speed_mps=0.3, **kw)
@@ -741,8 +751,8 @@ class SigDrive:
         then away again until the event closes."""
         n = round(length_m / 0.1)
         for i in range(n):
-            self.step(peak if n - width <= i < n else sig(0.2, 3))
-        self.step(sig(0.2, 3))  # the window closes on the first frame under the threshold
+            self.step(peak if n - width <= i < n else LOW)
+        self.step(LOW)  # the window closes on the first frame under the threshold
 
 
 def test_driving_reference_off_is_the_registered_counter():
@@ -752,67 +762,11 @@ def test_driving_reference_off_is_the_registered_counter():
     d.lap(6.0, sig(0.85))
     assert [e.lap for e in d.events] == [1, 2]
     assert all(e.reference is None and "reference" not in e.to_dict() for e in d.events)
-    assert "driving_reference" not in d.c.status() and "lap_gate_m" not in d.c.status()
+    assert all(e.anchor is None and "anchor" not in e.to_dict() for e in d.events)
+    status = d.c.status()
+    for key in ("driving_reference", "lap_gate_m", "window_close_m", "missed_streak"):
+        assert key not in status, key
     assert d.c.distance_gate_m() == 1.0  # the fixed gate, whatever the lap length
-
-
-def test_the_peak_frame_of_lap_1_becomes_the_driving_reference():
-    d = SigDrive(driving_reference=True)
-    peak = sig(0.85)  # lap 1 closes on a mediocre view of the start
-    d.lap(6.0, peak)
-    assert d.events[0].reference == "standing" and d.events[0].lap == 1
-    assert d.c.status()["driving_reference"] is True
-    # lap 2 sees that same view: 0.85 against the standing frame, 1.0 against the lap 1 peak
-    d.lap(6.0, peak)
-    e = d.events[1]
-    assert e.reference == "driving" and e.peak_similarity == pytest.approx(1.0, abs=1e-5)
-    assert e.to_dict()["reference"] == "driving"
-
-
-def test_the_standing_reference_still_scores_when_it_is_the_better_match():
-    d = SigDrive(driving_reference=True)
-    d.lap(6.0, sig(0.85))
-    d.lap(6.0, sig(1.0))  # the start view itself: 1.0 standing, 0.85 against the lap 1 peak
-    assert d.events[1].reference == "standing"
-    assert d.events[1].peak_similarity == pytest.approx(1.0, abs=1e-5)
-
-
-def test_standing_alone_would_have_missed_what_the_driving_reference_counts():
-    off = SigDrive()
-    on = SigDrive(driving_reference=True)
-    for d in (off, on):
-        d.lap(6.0, sig(0.85))
-        # 0.90 like the lap 1 peak, 0.54 like the start
-        d.lap(6.0, np.array([0.535, 0.845, 0, 0, 0, 0, 0, 0], dtype=np.float32))
-    assert [e.lap for e in off.events] == [1]
-    assert [e.lap for e in on.events] == [1, 2]
-
-
-def test_gate_is_the_ratio_times_the_lap_length_and_lap_1_stays_on_the_fixed_gate():
-    d = SigDrive(driving_reference=True, lap_gate_ratio=0.8)
-    assert d.c.distance_gate_m() == 1.0
-    # lap 1: a bright stretch 2 m in is past the fixed 1 m gate, so it counts (no lap length yet)
-    d.lap(2.0, sig(0.9))
-    assert [e.lap for e in d.events] == [1]
-    assert d.c.lap_length_m() == pytest.approx(2.0, abs=0.3)
-    L = d.c.lap_length_m()
-    assert d.c.distance_gate_m() == pytest.approx(0.8 * L)
-    assert d.c.status()["lap_gate_m"] == pytest.approx(0.8 * L)
-
-
-def test_a_bright_stretch_inside_the_scaled_gate_opens_no_window():
-    d = SigDrive(driving_reference=True, lap_gate_ratio=0.8)
-    d.lap(6.0, sig(0.9))
-    gate = d.c.distance_gate_m()
-    assert gate == pytest.approx(0.8 * d.events[0].distance_m)
-    # an alias 70 percent of the way round: bright enough, too early
-    d.lap(0.7 * 6.0, sig(0.95))
-    assert [e.lap for e in d.events] == [1]  # the early window was thrown away, whole
-    # the real one 6 m after lap 1 still counts (the stretch before was suppressed, then it fell)
-    for _ in range(8):
-        d.step(sig(0.2, 3))
-    d.lap(6.0 - 0.7 * 6.0 - 0.8, sig(0.9))
-    assert [e.lap for e in d.events] == [1, 2]
 
 
 def test_the_same_alias_counts_with_the_fixed_gate():
@@ -823,53 +777,392 @@ def test_the_same_alias_counts_with_the_fixed_gate():
     assert d.events[1].distance_m < 0.75 * d.events[0].distance_m
 
 
-def test_lap_length_is_a_median_so_one_short_or_doubled_lap_does_not_move_it():
-    d = SigDrive(driving_reference=True)
-    for length in (6.0, 6.0, 12.0, 6.0):  # a doubled lap (a missed crossing) in the middle
-        d.lap(length, sig(0.9))
-    assert d.c.lap_length_m() == pytest.approx(6.0, abs=0.15)
+class WinDrive:
+    """driving_reference on. 1 m/s, a frame every 0.05 m by default, odometry before each frame.
+    Positions are absolute metres from the standing reference; lap 1 is counted at `lap1_m` by
+    the registered rule (a 0.9 peak), so from lap 2 the window runs with L = lap1_m."""
+
+    def __init__(self, lap1_m: float = 6.0, lap1_peak: np.ndarray | None = None, **kw):
+        kw.setdefault("min_lap_time_s", 1.0)
+        cfg = LapConfig(driving_reference=True, start_speed_mps=0.3, **kw)
+        self.c = LapCounter(cfg)
+        self.t = 0.0
+        self.x = 0.0
+        self.events = []
+        self.emitted_at = []
+        self.c.update_odom(self.t, 1.0, self.x)
+        assert self.c.update_signature(self.t, sig(1.0)) is None  # the standing reference
+        if lap1_m:
+            self.to(lap1_m - 0.05)
+            self.frame(sig(0.9) if lap1_peak is None else lap1_peak, dx=lap1_m - self.x)
+            self.frame(LOW)  # under the threshold: lap 1 closes at its peak
+            assert [e.lap for e in self.events] == [1]
+            assert self.c.lap_length_m() == pytest.approx(lap1_m, abs=1e-6)
+
+    def frame(self, vec, dx: float = 0.05, speed: float = 1.0):
+        self.t += dx / max(speed, 0.05) if dx > 0.0 else 0.05
+        self.x += dx
+        self.c.update_odom(self.t, speed, self.x)
+        e = self.c.update_signature(self.t, vec)
+        if e is not None:
+            self.events.append(e)
+            self.emitted_at.append(self.x)
+        return e
+
+    def to(self, x_m: float, vec=LOW, dx: float = 0.05):
+        while self.x < x_m - 1e-9:
+            self.frame(vec, dx)
+
+    def x_of(self, e) -> float:
+        """Absolute station of an event's crossing."""
+        i = self.events.index(e)
+        return sum(ev.distance_m for ev in self.events[: i + 1])
 
 
-def test_reset_clears_both_references_and_the_lap_length():
-    d = SigDrive(driving_reference=True)
-    d.lap(6.0, sig(0.9))
-    d.lap(6.0, sig(0.9))
-    assert d.c.lap_length_m() is not None and d.c.status()["driving_reference"]
+def test_the_peak_frame_of_lap_1_becomes_the_driving_reference():
+    peak = sig(0.85)  # lap 1 closes on a mediocre view of the start
+    d = WinDrive(lap1_peak=peak)
+    assert d.events[0].reference == "standing" and d.events[0].anchor == "camera"
+    assert d.c.status()["driving_reference"] is True
+    # lap 2 sees that same view: 0.85 against the standing frame, 1.0 against the lap 1 peak
+    d.to(6.0 + 5.9)
+    d.frame(peak)
+    d.to(6.0 + 7.6)
+    e = d.events[1]
+    assert e.reference == "driving" and e.peak_similarity == pytest.approx(1.0, abs=1e-5)
+    assert e.to_dict()["reference"] == "driving" and e.to_dict()["anchor"] == "camera"
+
+
+def test_the_standing_reference_still_scores_when_it_is_the_better_match():
+    d = WinDrive(lap1_peak=sig(0.85))
+    d.to(6.0 + 5.9)
+    d.frame(sig(1.0))  # the start view itself: 1.0 standing, 0.85 against the lap 1 peak
+    d.to(6.0 + 7.6)
+    assert d.events[1].reference == "standing"
+    assert d.events[1].peak_similarity == pytest.approx(1.0, abs=1e-5)
+
+
+def test_window_runs_from_the_gate_ratio_to_the_close_ratio_of_the_lap_length():
+    d = WinDrive()
+    assert d.c.distance_gate_m() == pytest.approx(0.85 * 6.0)
+    assert d.c.window_close_m() == pytest.approx(1.25 * 6.0)
+    s = d.c.status()
+    assert s["lap_gate_m"] == pytest.approx(5.1) and s["window_close_m"] == pytest.approx(7.5)
+    assert s["window_open"] is False and s["missed_streak"] == 0 and s["missed_laps"] == 0
+    d.to(6.0 + 5.2)
+    assert d.c.status()["window_open"] is True
+    fresh = WinDrive(lap1_m=0.0)
+    assert fresh.c.window_close_m() is None and fresh.c.distance_gate_m() == 3.0  # lap 1 rule
+
+
+def test_the_crossing_is_the_best_peak_of_the_window_not_the_first_that_falls():
+    # 2026-11-30 run 4 after the brake: a 0.78 bump, a dip, then the line at 0.99
+    d = WinDrive()
+    d.to(6.0 + 5.3)
+    d.frame(at(0.78))
+    for _ in range(4):
+        d.frame(sig(0.3, 2))
+    d.to(6.0 + 5.9, sig(0.5, 2))
+    d.frame(at(0.99))
+    assert len(d.events) == 1  # nothing yet: the window is still open
+    d.to(6.0 + 7.6)
+    e = d.events[1]
+    assert e.anchor == "camera" and e.peak_similarity == pytest.approx(0.99, abs=1e-5)
+    assert d.x_of(e) == pytest.approx(6.0 + 5.95, abs=0.03)
+    # published when the window closed (1.25 x 6 m after the last crossing), stamped at the peak
+    assert d.emitted_at[1] == pytest.approx(6.0 + 7.5, abs=0.06)
+    assert e.crossing_time_s < d.t - 1.0
+
+
+def test_an_alias_before_the_window_is_never_counted():
+    d = WinDrive()
+    d.to(6.0 + 0.77 * 6.0)
+    for _ in range(3):
+        d.frame(at(0.95))  # bright, 0.77 of the lap: before the window opens at 0.85
+    d.to(6.0 + 5.9)
+    d.frame(at(0.9))
+    d.to(6.0 + 7.6)
+    assert [e.anchor for e in d.events] == ["camera", "camera"]
+    assert d.x_of(d.events[1]) == pytest.approx(6.0 + 5.95, abs=0.03)
+
+
+def test_a_peak_on_the_first_sample_of_the_window_is_missed_and_anchored_there():
+    # the window opens on the falling slope of a crossing just before it
+    d = WinDrive()
+    d.to(6.0 + 5.05)
+    d.frame(at(0.85))  # 5.10 m: the first sample of the window, its highest
+    d.to(6.0 + 7.6, sig(0.3, 2))
+    e = d.events[1]
+    assert e.anchor == "odometry" and e.missed and e.to_dict()["anchor"] == "odometry"
+    assert e.peak_similarity == pytest.approx(0.85, abs=1e-5)
+    assert d.x_of(e) == pytest.approx(6.0 + 5.1, abs=0.03)  # at the best sample (>= the floor)
+
+
+def test_a_window_peak_under_the_floor_is_missed_and_anchored_at_the_expected_line():
+    d = WinDrive()
+    d.to(6.0 + 5.5)
+    d.frame(at(0.65))  # a peak, but under window_floor 0.70
+    d.to(6.0 + 7.6, sig(0.2, 2))
+    e = d.events[1]
+    assert e.anchor == "odometry" and e.peak_similarity == pytest.approx(0.65, abs=1e-5)
+    assert e.distance_m == pytest.approx(6.0, abs=0.06)  # the first frame at L of path
+    assert d.c.missed_streak == 1 and d.c.missed_laps == 1
+
+
+def test_a_peak_with_no_fall_before_the_window_closes_is_missed():
+    d = WinDrive()
+    d.to(6.0 + 7.2, sig(0.6, 2))
+    d.to(6.0 + 7.6, at(0.8))  # still rising at the close: 0.8 with no fall of 0.15 after it
+    e = d.events[1]
+    assert e.anchor == "odometry"
+    assert d.x_of(e) == pytest.approx(6.0 + 7.25, abs=0.06)  # the first 0.8 sample
+
+
+def test_peak_fall_and_floor_are_what_decide():
+    # the same trace counts with a smaller fall, and with a lower floor
+    for kw, anchor in (({}, "odometry"), ({"peak_fall": 0.05}, "camera")):
+        d = WinDrive(**kw)
+        d.to(6.0 + 5.9)
+        d.frame(at(0.8))
+        d.to(6.0 + 7.6, at(0.7))  # falls 0.1 only
+        assert d.events[1].anchor == anchor, kw
+    for kw, anchor in (({}, "odometry"), ({"window_floor": 0.6}, "camera")):
+        d = WinDrive(**kw)
+        d.to(6.0 + 5.9)
+        d.frame(at(0.65))
+        d.to(6.0 + 7.6)
+        assert d.events[1].anchor == anchor, kw
+
+
+def test_missed_laps_stay_out_of_the_lap_length_best_and_last_lap():
+    d = WinDrive()
+    best, last = d.c.best_lap_s, d.c.last_lap_s
+    d.to(6.0 + 7.6)  # nothing in the window
+    e = d.events[1]
+    assert e.anchor == "odometry" and e.best_lap_s == best
+    assert d.c.best_lap_s == best and d.c.last_lap_s == last
+    assert d.c.lap_length_m() == pytest.approx(6.0)
+    assert d.c._drive_ref is not None
+
+
+def test_missed_streak_counts_misses_in_a_row_and_a_camera_lap_ends_it():
+    d = WinDrive()
+    d.to(6.0 + 7.6)
+    x2 = 6.0 + d.events[1].distance_m
+    d.to(x2 + 7.6)
+    assert [e.anchor for e in d.events[1:]] == ["odometry", "odometry"]
+    assert d.c.missed_streak == 2 and d.c.status()["missed_streak"] == 2
+    x3 = x2 + d.events[2].distance_m
+    d.to(x3 + 5.9)
+    d.frame(at(0.9))
+    d.to(x3 + 7.6)
+    assert d.events[3].anchor == "camera"
+    assert d.c.missed_streak == 0 and d.c.missed_laps == 2
+    assert [e.lap for e in d.events] == [1, 2, 3, 4]
+
+
+def test_a_car_standing_past_the_expected_line_after_the_peak_closes_the_window():
+    d = WinDrive()
+    d.to(6.0 + 5.9)
+    d.frame(at(0.9))
+    d.to(6.0 + 6.2)
+    assert len(d.events) == 1
+    d.frame(LOW, dx=0.0, speed=0.0)  # stopped 0.3 m past the line: the last lap of a run
+    assert len(d.events) == 2 and d.events[1].anchor == "camera"
+    assert d.x_of(d.events[1]) == pytest.approx(6.0 + 5.95, abs=0.03)
+
+
+def test_a_car_standing_before_the_expected_line_counts_nothing():
+    d = WinDrive()
+    d.to(6.0 + 5.3)
+    d.frame(at(0.8))  # an alias inside the window
+    d.to(6.0 + 5.6)
+    for _ in range(50):  # blocked before the line: no more path, no event
+        d.frame(LOW, dx=0.0, speed=0.0)
+    assert len(d.events) == 1
+
+
+def test_lap_length_is_a_median_of_camera_laps():
+    d = WinDrive()
+    x = 6.0
+    for length in (6.0, 6.0, 7.0, 6.0):
+        d.to(x + length - 0.05)
+        d.frame(at(0.9))
+        d.to(x + length + 1.6)
+        x += d.events[-1].distance_m
+    assert [e.anchor for e in d.events] == ["camera"] * 5
+    assert d.c.lap_length_m() == pytest.approx(6.0, abs=0.06)
+
+
+def test_reset_clears_both_references_the_lap_length_and_the_misses():
+    d = WinDrive()
+    d.to(6.0 + 7.6)
+    assert d.c.missed_streak == 1
     d.c.reset(capture_next_frame=True)
     assert d.c.lap_length_m() is None
     assert d.c.distance_gate_m() == d.c.cfg.min_lap_distance_m
-    assert d.c.update_signature(d.t + 0.1, sig(1.0)) is None  # the new standing reference
-    assert d.c.status()["driving_reference"] is False and d.c.laps == 0
+    assert d.c.update_signature(d.t + 0.1, at(1.0)) is None  # the new standing reference
+    s = d.c.status()
+    assert s["driving_reference"] is False and d.c.laps == 0
+    assert s["missed_streak"] == 0 and s["missed_laps"] == 0
     assert d.c._drive_ref is None and d.c._lap_distances == []
 
 
-def test_lap_gate_ratio_is_validated():
+def test_window_parameters_are_validated():
     for bad in (0.0, -0.1, 1.5, float("nan")):
         with pytest.raises(ValueError):
             LapConfig(lap_gate_ratio=bad).validate()
     LapConfig(lap_gate_ratio=1.0).validate()
+    for name, bads in (
+        ("window_close_ratio", (1.0, 0.9, 2.5, float("inf"))),
+        ("window_floor", (0.0, 1.1)),
+        ("peak_fall", (0.0, 1.0, -0.1)),
+    ):
+        for bad in bads:
+            with pytest.raises(ValueError):
+                LapConfig(**{name: bad}).validate()
+    defaults = LapConfig()
+    assert (defaults.window_close_ratio, defaults.window_floor, defaults.peak_fall) == (
+        1.25,
+        0.70,
+        0.15,
+    )
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_property_events_have_a_window_and_never_come_inside_the_gate(seed):
-    """L2: random similarities against both references. An event always has a peak at or above
-    the threshold, no two events are closer than the gate that was in force when its window
-    opened, and every event after lap 1 is at least ratio * (the lap length then) long."""
+def test_property_window_events_are_peaks_in_the_window_or_marked_missed(seed):
+    """L2: random similarities against both references. From lap 2 every event is either a
+    camera event whose peak reached the floor and whose lap is at least the gate long, or an
+    odometry-anchored one; no lap is longer than the close; the numbers run 1, 2, 3, ..."""
     rng = np.random.default_rng(seed)
-    ratio = 0.85
-    d = SigDrive(driving_reference=True, lap_gate_ratio=ratio)
-    gates = []
-    last = None
-    for _ in range(1500):
+    d = WinDrive()
+    for _ in range(3000):
         k = int(rng.integers(1, 8))
-        s = float(rng.choice([0.1, 0.4, 0.6, 0.82, 0.9, 0.97]))
-        vec = sig(s, k if k != 0 else 1, axis=int(rng.integers(0, 2)))
-        before = d.c.distance_gate_m()
-        gates.append(before)
-        e = d.step(vec)
-        if e is not None:
-            assert e.peak_similarity >= d.c.cfg.similarity_threshold
-            if last is not None:
-                assert e.distance_m >= min(gates[-60:]) - 1e-6
-            last = e
+        s = float(rng.choice([0.1, 0.4, 0.6, 0.75, 0.82, 0.9, 0.97]))
+        before = (d.c.distance_gate_m(), d.c.window_close_m())
+        n = len(d.events)
+        d.frame(sig(s, k, axis=int(rng.integers(0, 2))), dx=0.1)
+        if len(d.events) > n:
+            e = d.events[-1]
+            gate, close = before
+            assert e.distance_m <= close + 0.1 + 1e-6  # the first frame at or past the close
+            if e.anchor == "camera":
+                assert e.peak_similarity >= d.c.cfg.window_floor
+                assert e.distance_m >= gate - 1e-6
+            else:
+                assert e.anchor == "odometry" and e.missed
     assert all(e.lap == i + 1 for i, e in enumerate(d.events))
+    assert d.c.missed_laps == sum(1 for e in d.events if e.missed)
+
+
+# --------------------------------------------- P5 fixtures: two crossings from the car's bags
+#
+# Per-frame similarities of one lap against the standing and the driving reference, replayed from
+# the bags with tools/lap_replay.py (the header of each file says how). The test rebuilds unit
+# vectors with exactly those two similarities, so the counter sees the same numbers it saw (or
+# would have seen) on the car.
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _load_window_fixture(name: str):
+    meta: dict[str, float] = {}
+    rows = []
+    for line in (FIXTURES / name).read_text().splitlines():
+        if line.startswith("#"):
+            for part in line[1:].split():
+                key, sep, value = part.partition("=")
+                if sep and key in ("references_similarity", "lap_length_m"):
+                    meta[key] = float(value)
+            continue
+        if line.startswith("t_s"):
+            continue
+        rows.append(tuple(float(x) for x in line.split(",")))
+    return meta, rows
+
+
+def _vec(a: float, b: float, c: float) -> np.ndarray:
+    """A unit vector with similarity a to e0 (the standing reference) and b to the driving
+    reference c e0 + sqrt(1 - c^2) e1."""
+    v = np.zeros(8, dtype=np.float64)
+    v[0] = a
+    if c < 1.0:
+        v[1] = (b - a * c) / math.sqrt(1.0 - c * c)
+    v[2] = math.sqrt(max(1.0 - v[0] ** 2 - v[1] ** 2, 0.0))
+    return (v / np.linalg.norm(v)).astype(np.float32)
+
+
+def _replay_window_fixture(name: str, standing_only: bool = False, **kw):
+    """Lap 1 counted at the fixture's lap length on its driving reference frame, then the
+    fixture's lap. Returns the counter's events of that lap and the fixture rows."""
+    meta, rows = _load_window_fixture(name)
+    c = 1.0 if standing_only else meta["references_similarity"]
+    lap1 = meta["lap_length_m"]
+    d = WinDrive(lap1_m=lap1, lap1_peak=_vec(c, 1.0, c), **kw)
+    t0, x0 = d.t, lap1
+    for t, dist, s_stand, s_drive in rows:
+        if dist <= 0.05:
+            continue
+        b = s_stand if standing_only else s_drive
+        d.t = t0 + t - 1e-9
+        d.x = x0 + dist - 1e-9
+        d.frame(_vec(s_stand, b, c), dx=1e-9)
+    return d.events[1:], rows
+
+
+def test_fixture_2026_11_30_run3_the_missed_crossing_is_counted():
+    events, _ = _replay_window_fixture("lap_window_2026_11_30_run3_missed.csv")
+    assert len(events) == 1
+    e = events[0]
+    assert e.anchor == "camera" and e.reference == "driving"
+    assert e.peak_similarity == pytest.approx(0.838, abs=0.002)
+    assert e.distance_m == pytest.approx(5.16, abs=0.02)
+
+
+def test_fixture_2026_11_30_run3_standing_alone_the_window_counts_0_763():
+    # the live counter had only the standing reference: 0.763 against its 0.80 threshold
+    events, rows = _replay_window_fixture(
+        "lap_window_2026_11_30_run3_missed.csv", standing_only=True
+    )
+    lap = [r[2] for r in rows if r[1] > 0.05]  # row 0 is the crossing of lap 8 itself
+    assert max(lap) == pytest.approx(0.7635, abs=1e-4)
+    assert max(lap) < LapConfig().similarity_threshold
+    assert len(events) == 1 and events[0].anchor == "camera"
+    assert events[0].peak_similarity == pytest.approx(0.7635, abs=0.002)
+    assert events[0].distance_m == pytest.approx(5.16, abs=0.02)
+
+
+def test_fixture_2026_11_22_cw_alias_is_not_counted_the_mark_is():
+    events, rows = _replay_window_fixture("lap_window_2026_11_22_cw_alias.csv")
+    alias = [r for r in rows if 3.9 < r[1] < 4.5]  # 0.76 to 0.84 of the 5.31 m lap
+    assert max(r[2] for r in alias) > 0.80  # bright enough for the threshold rule
+    assert len(events) == 1
+    e = events[0]
+    assert e.anchor == "camera" and e.distance_m == pytest.approx(5.54, abs=0.02)
+    assert e.peak_similarity == pytest.approx(0.998, abs=0.002)
+
+
+def test_fixture_2026_11_22_cw_alias_the_registered_counter_counts_it():
+    # driving_reference off (51c): past the fixed 3 m gate, the alias at 4.46 m makes a lap
+    meta, rows = _load_window_fixture("lap_window_2026_11_22_cw_alias.csv")
+    c = LapCounter(LapConfig(start_speed_mps=0.3, min_lap_time_s=1.0))
+    c.update_odom(0.0, 1.0, 0.0)
+    c.update_signature(0.0, _vec(1.0, 1.0, 1.0))
+    t, x = 0.0, 0.0
+    while x < meta["lap_length_m"] - 0.05:
+        t, x = t + 0.05, x + 0.05
+        c.update_odom(t, 1.0, x)
+        c.update_signature(t, LOW)
+    c.update_odom(t + 0.05, 1.0, meta["lap_length_m"])
+    c.update_signature(t + 0.05, _vec(0.9, 0.9, 1.0))
+    t0, x0 = t + 0.05, meta["lap_length_m"]
+    events = []
+    for tr, dist, s_stand, _ in rows:
+        if dist <= 0.05:
+            continue
+        c.update_odom(t0 + tr, 1.0, x0 + dist)
+        e = c.update_signature(t0 + tr, _vec(s_stand, s_stand, 1.0))
+        if e is not None:
+            events.append(e)
+    assert events and events[0].lap == 1  # lap 1 closes on the first low frame
+    assert len(events) >= 2 and events[1].distance_m == pytest.approx(4.46, abs=0.02)

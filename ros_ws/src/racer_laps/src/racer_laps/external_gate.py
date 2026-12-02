@@ -78,12 +78,18 @@ DOUBTFUL_REASONS = (
     "alive",
     "length",
     "heading",
+    "anchor",
 )
 
 
 #: Owner decision 24: a doubtful lap whose reasons all lie in this set is a camera fact, not a
 #: driving fact; with a clean drive it holds the speed cap (see `CapSchedule.finish_lap`).
-CAMERA_ONLY_REASONS = frozenset({"length", "heading", "sequence"})
+#: PLAN_PNP P5 adds `anchor`: the counter saw no crossing in its window and placed the lap by
+#: odometry (a missed crossing), which is a camera fact too, so the lap memory holds.
+CAMERA_ONLY_REASONS = frozenset({"length", "heading", "sequence", "anchor"})
+#: PLAN_PNP P5: the `anchor` of a camera event that the counter placed by odometry (no crossing
+#: seen in its window). Such a lap is always doubtful (reason `anchor`).
+ANCHOR_ODOMETRY = "odometry"
 
 
 @dataclass(frozen=True)
@@ -501,10 +507,13 @@ class ExternalLapGate:
     def _reject(self, reason: str) -> None:
         self.rejected[reason] += 1
 
-    def on_event(self, t_arrival_s: float, lap_no: int, t_cross_s: float) -> GateCrossing | None:
+    def on_event(
+        self, t_arrival_s: float, lap_no: int, t_cross_s: float, anchor: str | None = None
+    ) -> GateCrossing | None:
         """One source event: its arrival on this node's clock, its number and its crossing time
         (the peak frame). Returns the lap it closed (`missed` set when doubtful), or None when
-        the event was rejected."""
+        the event was rejected. `anchor` "odometry" (PLAN_PNP P5: the counter's window closed with
+        no crossing) makes the lap doubtful with reason `anchor`; any other value changes nothing."""
         c = self.cfg
         finite = math.isfinite(t_arrival_s) and math.isfinite(t_cross_s)
         if finite:
@@ -536,9 +545,9 @@ class ExternalLapGate:
         # the source is alive if it spoke within source_stale_s of this event
         if self.status_age_s(t_arrival_s) > c.source_stale_s or self.camera_stale:
             self._dead_lap = True
-        return self._close(t_cross_s, lap_no)
+        return self._close(t_cross_s, lap_no, anchor == ANCHOR_ODOMETRY)
 
-    def _close(self, t_cross_s: float, lap_no: int) -> GateCrossing:
+    def _close(self, t_cross_s: float, lap_no: int, odometry_anchor: bool = False) -> GateCrossing:
         c = self.cfg
         at, covered = self._at(t_cross_s)
         length = at.total_m - self._origin_m
@@ -566,6 +575,8 @@ class ExternalLapGate:
             reasons.append("length")
         if not (abs(abs(heading) - TWO_PI) <= c.heading_slack_rad + EPS):
             reasons.append("heading")
+        if odometry_anchor:
+            reasons.append("anchor")
         doubtful = bool(reasons)
         self._laps += 1
         self._note_suspect(reasons, length)
@@ -681,6 +692,17 @@ def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def parse_event_anchor(data: str) -> str | None:
+    """The `anchor` of a source event (PLAN_PNP P5: "camera" or "odometry"), None when the event
+    has none (a counter without the window rule, the truth oracle) or does not parse."""
+    try:
+        d = json.loads(data)
+    except (ValueError, TypeError):
+        return None
+    anchor = d.get("anchor") if isinstance(d, dict) else None
+    return anchor if isinstance(anchor, str) else None
 
 
 def parse_event_json(data: str) -> tuple[int, float] | None:

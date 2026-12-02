@@ -26,12 +26,32 @@ Lap decision (every number is a LapConfig field, so a bag can be replayed to tun
      `peak_window_max_s` elapsed), stamped at the frame with the highest similarity inside it,
      so the lap time does not depend on where in the bright part the threshold happens to sit.
 
-Driving reference and alias guard (S4, 2026-11-23, both behind `driving_reference`, default off):
-the standing reference above stays exactly as it is. At the close of lap 1 the signature of that
-lap's peak frame becomes a second, driving reference, and from lap 2 the similarity is the larger
-of the two; each event says which one scored (`reference`). Once a lap length exists (the median
-distance of the last three counted laps) the distance gate of a window is `lap_gate_ratio` times
-it instead of the fixed `min_lap_distance_m`; lap 1 stays on the fixed gate. With the switch off nothing here runs and the counting is the 51c counting.
+Driving reference and the expected-line window (S4 2026-11-23, PLAN_PNP P5 2026-12-02, both
+behind `driving_reference`, default off): the standing reference above stays exactly as it is. At
+the close of lap 1 the signature of that lap's peak frame becomes a second, driving reference, and
+from lap 2 the similarity is the larger of the two; each event says which one scored
+(`reference`). Lap 1 is counted as above (threshold, 3 m gate). From lap 2 the threshold and the
+rearm are not used; the lap length L is the median odometry distance of the last three laps the
+camera counted, and:
+
+  5. WINDOW (P5). A window opens once the lap has `lap_gate_ratio` x L of path (and
+     `min_lap_time_s`) and closes at `window_close_ratio` x L. When it closes, the crossing is
+     the highest similarity in it, if that is at least `window_floor`, is not the first sample of
+     the window (a window that opens on a falling slope has its peak behind it), and a later
+     sample of the window fell `peak_fall` below it. The event is published at the close, stamped
+     at the peak frame: about (window_close_ratio - 1) x L after the line, 1.4 m on the 5.5 m
+     loop (1.5 s at 0.9 m/s). Deciding earlier, at the first peak that falls, counts a lower
+     early bump instead of the line on slow laps (replay of run 4, 2026-11-30). A car that
+     stands (under 0.05 m/s) past the expected line in a window whose peak has fallen closes it
+     at once: the last lap of a run, where the car stops after the line, is counted; a car that
+     stops before the expected line (blocked) counts nothing.
+  6. MISSED (P5). A window that closes with no such peak is a missed crossing: an event with
+     `anchor: "odometry"`, placed at the window's best sample if that reached `window_floor`, else
+     where the odometry expected the line (the first frame at L of path); the next lap is
+     measured from there. It never enters the lap length, the best or the last lap time; the
+     lap memory treats it as a doubtful lap. `missed_streak` counts them in
+     a row (the monitor warns at two). Every event with the switch on says `anchor`: "camera" or
+     "odometry".
 
 Heading turns (yaw rate integrated from odometry) are reported with each lap as a cross-check
 only: a lap of an oval is about one turn. They never count or veto a lap.
@@ -53,12 +73,19 @@ STATE_WAITING = "waiting"
 STATE_RUNNING = "running"
 REFERENCE_STANDING = "standing"
 REFERENCE_DRIVING = "driving"
+ANCHOR_CAMERA = "camera"
+ANCHOR_ODOMETRY = "odometry"
 #: The lap length is the median of this many of the latest counted lap distances.
 _LAP_LENGTH_LAPS = 3
 
 _TWO_PI = 2.0 * math.pi
 #: An odometry sample after a gap longer than this integrates over this much, not the gap.
 _MAX_ODOM_DT_S = 0.5
+#: P5: a car slower than this (wheel odometry) stands; an open window whose peak has already
+#: fallen, with the car past the expected line, closes then instead of waiting for path that
+#: never comes (the car stopped after the line at the end of a run). Same role as
+#: `peak_window_max_s` for the lap 1 rule.
+_STANDING_MPS = 0.05
 
 
 @dataclass(frozen=True)
@@ -91,10 +118,17 @@ class LapConfig:
     #: S4: a second, driving reference (the peak frame of lap 1) and a distance gate scaled to the
     #: lap length. Off: the registered 51c counter, unchanged.
     driving_reference: bool = False
-    #: With driving_reference: from lap 2 the distance gate is this times the lap length.
+    #: With driving_reference: from lap 2 the window opens at this times the lap length.
     #: 0.75 (decision 21's ratio, the S4 design) lets the cw alias through: it sits at 0.77 to 0.78
     #: of the lap. Replay on session 2 (docs/notes/lap-driving-reference-2026-11-23.md): 0.85.
     lap_gate_ratio: float = 0.85
+    #: With driving_reference: the window closes at this times the lap length (PLAN_PNP P5).
+    window_close_ratio: float = 1.25
+    #: With driving_reference: a window peak below this is not a crossing (PLAN_PNP P5: the missed
+    #: true peak of 2026-11-30 read 0.763; the highest non-crossing value in a window 0.61).
+    window_floor: float = 0.70
+    #: With driving_reference: a window peak counts once a later sample is this far below it.
+    peak_fall: float = 0.15
 
     def validate(self) -> None:
         for f in fields(self):
@@ -118,6 +152,12 @@ class LapConfig:
             raise ValueError("frame_stale_s must be > 0")
         if not 0.0 < self.lap_gate_ratio <= 1.0:
             raise ValueError("lap_gate_ratio must be in (0, 1]")
+        if not 1.0 < self.window_close_ratio <= 2.0:
+            raise ValueError("window_close_ratio must be in (1, 2]")
+        if not 0.0 < self.window_floor <= 1.0:
+            raise ValueError("window_floor must be in (0, 1]")
+        if not 0.0 < self.peak_fall < 1.0:
+            raise ValueError("peak_fall must be in (0, 1)")
 
     @classmethod
     def field_names(cls) -> list[str]:
@@ -142,6 +182,15 @@ class LapEvent:
     #: peak frame of lap 1). Only set (and only in to_dict) with `driving_reference` on, so the
     #: event of the default counter is unchanged.
     reference: str | None = None
+    #: What placed the crossing (PLAN_PNP P5, only with `driving_reference`): "camera" (a
+    #: similarity peak) or "odometry" (no counted peak in the window: a missed crossing, placed at
+    #: the window's best sample or the expected line). None (and absent from to_dict) with the
+    #: switch off.
+    anchor: str | None = None
+
+    @property
+    def missed(self) -> bool:
+        return self.anchor == ANCHOR_ODOMETRY
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -155,6 +204,8 @@ class LapEvent:
         }
         if self.reference is not None:
             out["reference"] = self.reference
+        if self.anchor is not None:
+            out["anchor"] = self.anchor
         return out
 
 
@@ -276,6 +327,9 @@ class LapCounter:
         self._armed = False
         self._suppressed = False
         self._window: dict[str, Any] | None = None
+        self._expect: dict[str, Any] | None = None  # P5: where the odometry put the line this lap
+        self.missed_streak = 0
+        self.missed_laps = 0
         self._lap_start_t = 0.0
         self._lap_start_dist = 0.0
         self._lap_start_yaw = 0.0
@@ -357,6 +411,9 @@ class LapCounter:
                 s, which = s_drive, REFERENCE_DRIVING
         self.similarity = s
 
+        if self._window_mode():
+            return self._window_step(t, s, sig, which)
+
         if self._window is not None:
             w = self._window
             if s > w["peak"]:
@@ -390,25 +447,112 @@ class LapCounter:
         return None
 
     def lap_length_m(self) -> float | None:
-        """The lap length the distance gate scales with: the median distance of the last
-        `_LAP_LENGTH_LAPS` counted laps, None before lap 1 closes or without driving_reference."""
+        """The lap length the window scales with: the median odometry distance of the last
+        `_LAP_LENGTH_LAPS` laps the camera counted (an odometry-anchored lap is not a measurement
+        and is left out), None before lap 1 closes or without driving_reference."""
         recent = self._lap_distances[-_LAP_LENGTH_LAPS:]
         if not self.cfg.driving_reference or not recent:
             return None
         return sorted(recent)[len(recent) // 2]
 
     def distance_gate_m(self) -> float:
-        """Path length a lap must reach before a bright stretch may open a window."""
+        """Path length a lap must reach before a window may open (from lap 2 with
+        driving_reference: `lap_gate_ratio` times the lap length)."""
         length = self.lap_length_m()
         return self.cfg.min_lap_distance_m if length is None else self.cfg.lap_gate_ratio * length
+
+    def window_close_m(self) -> float | None:
+        """Path length at which the window of this lap closes (None outside window mode)."""
+        length = self.lap_length_m()
+        return None if length is None else self.cfg.window_close_ratio * length
+
+    def _window_mode(self) -> bool:
+        """PLAN_PNP P5: from lap 2 with driving_reference the expected-line window counts."""
+        return self.cfg.driving_reference and self.lap_length_m() is not None
+
+    def _window_step(
+        self, t: float, s: float, sig: np.ndarray | None, which: str
+    ) -> LapEvent | None:
+        cfg = self.cfg
+        length = self.lap_length_m()
+        assert length is not None
+        lap_dist = self.distance_m - self._lap_start_dist
+        if self._expect is None and lap_dist >= length:
+            self._expect = {"t": t, "dist": self.distance_m, "yaw": self.yaw_rad}
+        w = self._window
+        if w is None:
+            if lap_dist < cfg.lap_gate_ratio * length or t - self._lap_start_t < cfg.min_lap_time_s:
+                return None
+            w = self._window = {"open_t": t, "n": 0, "peak": -math.inf, "index": 0}
+        w["n"] += 1
+        if s > w["peak"]:
+            w.update(
+                peak=s,
+                index=w["n"],
+                t=t,
+                dist=self.distance_m,
+                yaw=self.yaw_rad,
+                sig=sig,
+                ref=which,
+                fell=False,
+            )
+        elif w["index"] > 1 and w["peak"] >= cfg.window_floor and s <= w["peak"] - cfg.peak_fall:
+            w["fell"] = True
+        if w.get("fell") and lap_dist >= length and abs(self.speed_mps) < _STANDING_MPS:
+            return self._close_window()  # stopped past the expected line: no more views will come
+        if lap_dist < cfg.window_close_ratio * length:
+            return None
+        # the window closes: its highest sample is the crossing if it was a real peak
+        return self._close_window() if w.get("fell") else self._close_missed()
+
+    def _close_missed(self) -> LapEvent:
+        """The window closed with no counted peak: an odometry-anchored (missed) event. It is
+        placed at the window's best sample when that reached `window_floor` (the line was seen but
+        the peak failed a test: the window opened on its falling slope, or it had not fallen yet
+        when the window closed), else where the odometry expected the line. Placing it at the
+        expected line after a lap shorter than the lap length would start the next lap late, and
+        its crossing would then come before the next window too (replay 2026-11-22, D v0 cw)."""
+        w = self._window
+        exp = self._expect
+        assert w is not None and exp is not None
+        self._window = None
+        self._expect = None
+        self.laps += 1
+        self.missed_laps += 1
+        self.missed_streak += 1
+        peak = w["peak"] if math.isfinite(w["peak"]) else 0.0
+        at = (
+            {"t": w["t"], "dist": w["dist"], "yaw": w["yaw"]}
+            if peak >= self.cfg.window_floor
+            else exp
+        )
+        lap_time = at["t"] - self._lap_start_t
+        event = LapEvent(
+            lap=self.laps,
+            lap_time_s=lap_time,
+            # lap 1 is always a camera lap, so a best exists; an anchored lap never sets it
+            best_lap_s=self.best_lap_s if self.best_lap_s is not None else lap_time,
+            peak_similarity=peak,
+            crossing_time_s=at["t"],
+            distance_m=at["dist"] - self._lap_start_dist,
+            heading_turns=(at["yaw"] - self._lap_start_yaw) / _TWO_PI if self.yaw_seen else None,
+            reference=w.get("ref", REFERENCE_STANDING),
+            anchor=ANCHOR_ODOMETRY,
+        )
+        self._lap_start_t = at["t"]
+        self._lap_start_dist = at["dist"]
+        self._lap_start_yaw = at["yaw"]
+        return event
 
     def _close_window(self) -> LapEvent:
         w = self._window
         assert w is not None
         self._window = None
+        self._expect = None
         self._armed = False
         self._suppressed = False
         self.laps += 1
+        self.missed_streak = 0
         lap_time = w["t"] - self._lap_start_t
         self.last_lap_s = lap_time
         self.best_lap_s = lap_time if self.best_lap_s is None else min(self.best_lap_s, lap_time)
@@ -421,6 +565,7 @@ class LapCounter:
             distance_m=w["dist"] - self._lap_start_dist,
             heading_turns=(w["yaw"] - self._lap_start_yaw) / _TWO_PI if self.yaw_seen else None,
             reference=w["ref"] if self.cfg.driving_reference else None,
+            anchor=ANCHOR_CAMERA if self.cfg.driving_reference else None,
         )
         if self.cfg.driving_reference:
             self._lap_distances.append(event.distance_m)
@@ -475,4 +620,8 @@ class LapCounter:
         if self.cfg.driving_reference:
             out["driving_reference"] = self._drive_ref is not None
             out["lap_gate_m"] = self.distance_gate_m()
+            out["window_close_m"] = self.window_close_m()
+            out["window_open"] = self._window is not None and self._window_mode()
+            out["missed_streak"] = self.missed_streak
+            out["missed_laps"] = self.missed_laps
         return out

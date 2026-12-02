@@ -443,6 +443,7 @@ describe("prototype switches (owner decision 29)", () => {
       dv1_variant: "K6",
       dynamics_fast_mlp: true,
       dynamics_mlp_float32: true,
+      driving_reference: true,
       dynamics_adaptation: false,
       rt_sched: true,
       recovery_off: true,
@@ -453,6 +454,7 @@ describe("prototype switches (owner decision 29)", () => {
       pnp_v_cap_step_mps: 0.2,
       pnp_dynamics_fast_mlp: true,
       pnp_dynamics_mlp_float32: true,
+      pnp_driving_reference: true,
       pnp_rt_sched: true,
       pnp_recovery_off: true,
       pnp_dv1_variant: "K6",
@@ -467,8 +469,9 @@ describe("prototype switches (owner decision 29)", () => {
     const p = prototypePatch(camera);
     const base = (path: string) => path.split("/").pop();
     expect(Object.keys(proto).sort()).toEqual(
-      ["backend", "dv1_variant", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "dynamics_mlp_float32", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "reset_on_brake", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
+      ["backend", "driving_reference", "dv1_variant", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "dynamics_mlp_float32", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "reset_on_brake", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
     );
+    expect(String(p.driving_reference)).toBe(proto.driving_reference); // PLAN_PNP P5
     expect(p.backend).toBe(proto.backend);
     expect(p.perception).toBe(base(proto.perception_bundle));
     expect(p.dynamics).toBe(base(proto.dynamics_bundle));
@@ -569,8 +572,9 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
     const p = leanPatch(camera);
     const base = (path: string) => path.split("/").pop();
     expect(Object.keys(lean).sort()).toEqual(
-      ["backend", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
+      ["backend", "driving_reference", "dynamics_adaptation", "dynamics_bundle", "dynamics_fast_mlp", "lap_counter", "lap_length_ratio_max", "lap_length_ratio_min", "lap_memory", "lap_mode", "lap_rate_hz", "lap_source", "perception_bundle", "recovery_enabled", "v_cap_step_mps", "v_lap1_mps", "v_max_mps"].sort(),
     );
+    expect(String(p.driving_reference)).toBe(lean.driving_reference); // PLAN_PNP P5
     expect(String(!p.recovery_off)).toBe(lean.recovery_enabled); // PLAN_PNP P3
     expect(p.backend).toBe(lean.backend);
     expect(p.perception).toBe(base(lean.perception_bundle));
@@ -607,6 +611,7 @@ describe("lean preset (PLAN_PNP P2, profile:=lean)", () => {
       pnp_lap_length_ratio_min: 0.75,
       pnp_lap_length_ratio_max: 1.5,
       pnp_recovery_off: true,
+      pnp_driving_reference: true, // PLAN_PNP P5
     });
     // lap_mode v0, fast MLP off and adaptation off are the launch defaults: left out, as today
     for (const k of ["pnp_lap_mode", "pnp_dv1_variant", "pnp_dynamics_fast_mlp", "pnp_dynamics_adaptation", "pnp_rt_sched", "pnp_require_lap_counter"]) {

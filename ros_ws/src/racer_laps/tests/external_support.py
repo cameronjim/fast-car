@@ -75,12 +75,14 @@ class Rig:
         while self.gate.total_m < total_m - 1e-9:
             self.drive_until(self.t + DT)
 
-    def event(self, t_cross: float, lap_no: int, latency_s: float = 0.16):  # type: ignore[no-untyped-def]
+    def event(  # type: ignore[no-untyped-def]
+        self, t_cross: float, lap_no: int, latency_s: float = 0.16, anchor: str | None = None
+    ):
         """Deliver an event: arrives `latency_s` after its crossing time; odometry runs to the
-        arrival first."""
+        arrival first. `anchor` is the P5 counter's field ("camera" or "odometry")."""
         arrival = t_cross + latency_s
         self.drive_until(arrival)
-        return self.gate.on_event(arrival, lap_no, t_cross)
+        return self.gate.on_event(arrival, lap_no, t_cross, anchor)
 
 
 def memory(
@@ -147,10 +149,12 @@ class EngineRig:
             self.mem.on_planner_status(STATE_DRIVING, 0.3)
             self.caps.append(self.mem.guidance().v_cap_mps)
 
-    def event(self, t_cross: float, lap_no: int, latency_s: float = 0.16):  # type: ignore[no-untyped-def]
+    def event(  # type: ignore[no-untyped-def]
+        self, t_cross: float, lap_no: int, latency_s: float = 0.16, anchor: str | None = None
+    ):
         arrival = t_cross + latency_s
         self.drive_until(arrival)
-        r = self.mem.on_lap_source_event(arrival, lap_no, t_cross)
+        r = self.mem.on_lap_source_event(arrival, lap_no, t_cross, anchor)
         if r is not None:
             self.results.append(r)
         return r

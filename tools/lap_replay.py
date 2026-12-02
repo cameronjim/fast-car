@@ -42,6 +42,19 @@ say where the crossings are; without them the length is estimated from the count
 `start_speed_mps=0` makes the first frame of the window the reference, as the launch's reset
 does on the car.
 
+Runs. A bag with `/lap/status` is cut into the counter's runs: a run starts where the counter
+reports `running` with 0 laps after a reset or a restart (a session bag holds several launches),
+and each run is replayed by a fresh counter whose reference is the first frame of the run, as the
+launch's reset did on the car. `--no-run-split` replays the bag as one run. Each run's report
+compares the laps the live counter logged (`/lap/event`), the crossings of the peak-table grid
+(with --peak-table) and the replay's count; times are also given from the first planner status.
+
+Window rule (PLAN_PNP P5, `--param driving_reference=true`): from lap 2 the crossing is the best
+peak inside a window around the expected line; a window with none gives an odometry-anchored
+(missed) event. With --peak-table each run is checked against the grid: every grid crossing is
+counted (a camera event within OFF_MARK_M), anchored (an odometry event within half a lap) or
+lost (a doubled lap), and every camera event off the grid is a split.
+
 docs/notes/lap-counter-2026-11-12.md has the tuning procedure.
 """
 
@@ -50,6 +63,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import itertools
 import json
 import math
 import sys
@@ -82,6 +96,12 @@ PREREG_V04_PATH = Path(__file__).resolve().parents[1] / "evaluation" / "prereg" 
 PREREG_V04_SHA256 = "78510c1423278f80c42511e6caab095818598af6db6a284dd5479f74a03a1d63"
 
 THUMB_TOPIC = "/lap/thumb"
+STATUS_TOPIC = "/lap/status"
+EVENT_TOPIC = "/lap/event"
+PLANNER_TOPIC = "/pnp/planner/status"
+#: The camera the counter reads by default (lap_counter_node image_topic): preferred when a bag
+#: has several camera streams.
+COUNTER_CAMERA_PREFIX = "/camera/usb/"
 DEFAULT_RATE_HZ = 15.0
 DEFAULT_REDUCTION = 4
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
@@ -110,6 +130,8 @@ class FrameSample:
 class ReplayResult:
     cfg: LapConfig
     events: list[LapEvent] = field(default_factory=list)
+    #: Clock time of the frame that produced each event (its latency is this minus the crossing).
+    emit_t: list[float] = field(default_factory=list)
     #: (time, similarity) for every processed frame after the reference was captured.
     trace: list[tuple[float, float]] = field(default_factory=list)
     frames_seen: int = 0
@@ -185,6 +207,7 @@ def replay(
                 out.trace.append((m.t, counter.similarity))
             if event is not None:
                 out.events.append(event)
+                out.emit_t.append(m.t)
         else:
             raise ValueError(f"unknown message kind {m.kind!r}")
     out.final_status = counter.status()
@@ -339,6 +362,9 @@ def pick_image_topic(counts: dict[str, int], wanted: str | None) -> str:
             "no /camera/*/compressed topic in the bag (was a camera running when it was "
             f"recorded?). Topics: {sorted(counts)}"
         )
+    usb = [t for t in cameras if t.startswith(COUNTER_CAMERA_PREFIX)]
+    if len(usb) == 1:  # the counter's own camera (lap_counter_node's default image_topic)
+        return usb[0]
     raise SystemExit(f"several cameras in the bag, pick one with --image-topic: {cameras}")
 
 
@@ -564,12 +590,16 @@ def estimate_lap_length(distances: list[float]) -> float | None:
 
 
 def peak_table(
-    result: ReplayResult, lap_length_m: float | None = None, first_station_m: float | None = None
+    result: ReplayResult,
+    lap_length_m: float | None = None,
+    first_station_m: float | None = None,
+    logged_distances: list[float] | None = None,
 ) -> PeakTable | None:
     """True-crossing peaks and the off-mark level against the standing and the driving reference,
     from `replay(..., keep_frames=True)`. Distances are the counter's odometry from the reference
     frame. The lap length and the first crossing come from the arguments, else from the counted
-    laps. None when there is no reference frame or no way to place the crossings."""
+    laps (the replay's and, given, the live counter's logged `logged_distances`). None when there
+    is no reference frame or no way to place the crossings."""
     frames = [
         f
         for f in result.frames
@@ -588,10 +618,16 @@ def peak_table(
         ]
     )
     if lap_length_m is None:
-        lap_length_m = estimate_lap_length([e.distance_m for e in result.events])
+        lap_length_m = estimate_lap_length(
+            list(logged_distances or ()) + [e.distance_m for e in result.events]
+        )
     if first_station_m is None and result.events:
         j = int(np.argmin(np.abs(t - result.events[0].crossing_time_s)))
         first_station_m = float(d[j])
+        # a first event that is two laps or more from the reference swallowed a crossing: the
+        # grid starts at the earliest crossing the lap length allows
+        while lap_length_m is not None and first_station_m > 1.5 * lap_length_m:
+            first_station_m -= lap_length_m
     if lap_length_m is None or first_station_m is None:
         return None
     standing = sigs @ sigs[0]
@@ -682,6 +718,150 @@ def render_peak_table(table: PeakTable, frame_kind: str, fps: float | None) -> l
     return lines
 
 
+# ----------------------------------------------------------------------------- runs of a bag
+
+
+@dataclass
+class CounterLog:
+    """What the live counter left in a bag: its statuses (log time, reset_id, state, laps), its
+    events (log time, the JSON as a dict) and the log time of the first planner status."""
+
+    statuses: list[tuple[float, int | None, str | None, int | None]] = field(default_factory=list)
+    events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+    first_planner_t: float | None = None
+
+
+def scan_counter_log(path: Path) -> CounterLog:
+    """/lap/status, /lap/event and the first /pnp/planner/status log time of an mcap bag."""
+    from mcap.records import Channel, Message, Schema
+    from mcap_ros2.decoder import DecoderFactory
+
+    bag = _bag_files_and_records()
+    data = bag.BagData()
+    factory = DecoderFactory()
+    out = CounterLog()
+    for file in bag.bag_files(path):
+        schemas: dict[int, Any] = {}
+        channels: dict[int, Any] = {}
+        decoders: dict[int, Any] = {}
+        with file.open("rb") as stream:
+            for record in bag._records(stream, data, file.name):
+                if isinstance(record, Schema):
+                    schemas[record.id] = record
+                elif isinstance(record, Channel):
+                    channels[record.id] = record
+                elif isinstance(record, Message):
+                    channel = channels.get(record.channel_id)
+                    if channel is None:
+                        continue
+                    t = record.log_time / 1e9
+                    if channel.topic == PLANNER_TOPIC:
+                        if out.first_planner_t is None or t < out.first_planner_t:
+                            out.first_planner_t = t
+                        continue
+                    if channel.topic not in (STATUS_TOPIC, EVENT_TOPIC):
+                        continue
+                    decoder = decoders.get(record.channel_id)
+                    if decoder is None:
+                        decoder = factory.decoder_for(
+                            channel.message_encoding, schemas.get(channel.schema_id)
+                        )
+                        if decoder is None:
+                            continue
+                        decoders[record.channel_id] = decoder
+                    try:
+                        d = json.loads(decoder(record.data).data)
+                    except Exception:  # noqa: BLE001, S112 - a bad message is left out
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    if channel.topic == EVENT_TOPIC:
+                        out.events.append((t, d))
+                    else:
+                        out.statuses.append((t, d.get("reset_id"), d.get("state"), d.get("laps")))
+    out.statuses.sort(key=lambda r: r[0])
+    out.events.sort(key=lambda r: r[0])
+    return out
+
+
+#: A run's window starts this long before the first status that shows it (the status is 1 Hz, the
+#: reset came before it, with the car standing at the line).
+RUN_LEAD_S = 1.0
+
+
+def run_windows(statuses: list[tuple[float, int | None, str | None, int | None]]) -> list[float]:
+    """Start log times of the counter's runs: a status `running` with 0 laps and a reset served,
+    whose previous status was another reset, not running, had laps, or does not exist. The window
+    starts at the previous status (at most RUN_LEAD_S before), so its first frame is the one the
+    reset captured or one just before it, with the car standing."""
+    starts: list[float] = []
+    prev = None
+    for row in statuses:
+        t, reset_id, state, laps = row
+        if (
+            state == "running"
+            and laps == 0
+            and isinstance(reset_id, int)
+            and reset_id >= 1
+            and (prev is None or prev[1] != reset_id or prev[2] != "running" or (prev[3] or 0) > 0)
+        ):
+            lead = t - RUN_LEAD_S if prev is None else max(prev[0], t - RUN_LEAD_S)
+            starts.append(lead)
+        prev = row
+    return starts
+
+
+@dataclass
+class GridCheck:
+    """Replay events against the peak-table grid of true crossings (stations from the reference)."""
+
+    grid: int  # true crossings after lap 1 (lap 1 is the counter's own rule, unchanged)
+    counted: int  # grid crossings with a camera event within OFF_MARK_M
+    anchored: int  # grid crossings with no camera event but an odometry event within half a lap
+    lost: list[int]  # grid crossings with neither: the lap around them is doubled
+    split: list[int]  # camera events off every grid crossing: a lap split in two
+    anchor_offsets_m: list[float]  # odometry event station minus its grid crossing
+    #: grid crossings after the last event: the frames ended before their window closed (the
+    #: stack was stopped just after the line), so no lap is doubled, the last one is not counted
+    unclosed: list[int] = field(default_factory=list)
+
+
+def grid_check(result: ReplayResult, table: PeakTable) -> GridCheck:
+    frames = [
+        f
+        for f in result.frames
+        if result.reference_time_s is not None and f.t >= result.reference_time_s
+    ]
+    t = np.array([f.t for f in frames])
+    d = np.array([f.distance_m for f in frames]) - frames[0].distance_m
+
+    def station(ts: float) -> float:
+        return float(d[int(np.argmin(np.abs(t - ts)))])
+
+    grid = [c.station_m for c in table.crossings]
+    cam = [(e.lap, station(e.crossing_time_s)) for e in result.events if e.anchor != "odometry"]
+    odo = [(e.lap, station(e.crossing_time_s)) for e in result.events if e.anchor == "odometry"]
+    half = 0.5 * table.lap_length_m
+    counted = anchored = 0
+    lost: list[int] = []
+    offsets: list[float] = []
+    for i, g in enumerate(grid):
+        if any(abs(st - g) <= OFF_MARK_M for _, st in cam):
+            counted += 1
+            continue
+        near = [st for _, st in odo if abs(st - g) <= half]
+        if near:
+            anchored += 1
+            offsets.append(min(near, key=lambda st: abs(st - g)) - g)
+            continue
+        lost.append(i + 1)
+    split = [lap for lap, st in cam if all(abs(st - g) > OFF_MARK_M for g in grid)]
+    last = max((st for _, st in cam + odo), default=-math.inf)
+    unclosed = [i for i in lost if grid[i - 1] > last + OFF_MARK_M]
+    lost = [i for i in lost if i not in unclosed]
+    return GridCheck(len(grid), counted, anchored, lost, split, offsets, unclosed)
+
+
 # ----------------------------------------------------------------------------- reporting
 
 
@@ -751,7 +931,13 @@ def render_trace(result: ReplayResult, bucket_s: float = 1.0) -> list[str]:
     return lines
 
 
-def format_report(result: ReplayResult, source: str, notes: list[str], bucket_s: float) -> str:
+def format_report(
+    result: ReplayResult,
+    source: str,
+    notes: list[str],
+    bucket_s: float,
+    planner_t: float | None = None,
+) -> str:
     cfg = result.cfg
     lines = [f"source: {source}", *notes]
     span = (
@@ -779,15 +965,26 @@ def format_report(result: ReplayResult, source: str, notes: list[str], bucket_s:
         )
     lines.append("")
     if result.events:
-        lines.append("lap  lap_time_s  best_s  peak_sim  distance_m  turns   crossing_t_s")
+        planner = "" if planner_t is None else "  t_planner_s"
+        lines.append(
+            "lap  lap_time_s  best_s  peak_sim  distance_m  turns   crossing_t_s"
+            + planner
+            + "  anchor"
+        )
         t0 = result.first_t or 0.0
         for e in result.events:
             turns = "   --" if e.heading_turns is None else f"{e.heading_turns:6.2f}"
+            tp = "" if planner_t is None else f"  {e.crossing_time_s - planner_t:11.2f}"
             lines.append(
                 f"{e.lap:3d}  {e.lap_time_s:10.2f}  {e.best_lap_s:6.2f}  {e.peak_similarity:8.3f}  "
-                f"{e.distance_m:10.2f}  {turns}  {e.crossing_time_s - t0:12.2f}"
+                f"{e.distance_m:10.2f}  {turns}  {e.crossing_time_s - t0:12.2f}{tp}  "
+                f"{e.anchor or '-'}"
             )
-    lines.append(f"laps counted: {len(result.events)}")
+    anchored = sum(1 for e in result.events if e.anchor == "odometry")
+    lines.append(
+        f"laps counted: {len(result.events)}"
+        + (f" ({anchored} odometry-anchored: missed crossings)" if anchored else "")
+    )
     misses = near_misses(result.trace, result.events, cfg)
     if misses:
         t0 = result.first_t or 0.0
@@ -893,6 +1090,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="true-crossing peaks against the standing and the driving reference, off-mark level",
     )
+    parser.add_argument(
+        "--no-run-split",
+        action="store_true",
+        help="replay a bag with /lap/status as one run (default: one fresh counter per run)",
+    )
     parser.add_argument("--lap-length-m", type=float, help="peak table: the lap length (m)")
     parser.add_argument(
         "--first-crossing-m",
@@ -918,6 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     cfg = parse_params(args.param, LapConfig())
     notes: list[str] = []
+    log = CounterLog()
     if args.thumbs is not None:
         if not args.thumbs.is_file():
             raise SystemExit(f"no such file: {args.thumbs}")
@@ -947,6 +1150,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         if counts.get(args.yaw_topic, 0) == 0:
             notes.append(f"no {args.yaw_topic} in the bag: heading turns not available")
+        if (
+            counts.get(STATUS_TOPIC, 0)
+            or counts.get(EVENT_TOPIC, 0)
+            or counts.get(PLANNER_TOPIC, 0)
+        ):
+            log = scan_counter_log(args.bag)
         messages = iter_bag_messages(args.bag, image_topic, args.odom_topic, args.yaw_topic)
         if window is not None:
             notes.append(
@@ -954,43 +1163,135 @@ def main(argv: list[str] | None = None) -> int:
                 f"{window.t_from:.3f} to {window.t_to:.3f} of {args.bag.name}"
             )
             messages = clip_messages(messages, window.t_from, window.t_to)
+    lo, hi = -math.inf, math.inf
     if args.t_from is not None or args.t_to is not None:
         lo = -math.inf if args.t_from is None else args.t_from
         hi = math.inf if args.t_to is None else args.t_to
         notes.append(f"window: log time {lo:.3f} to {hi:.3f}")
         messages = clip_messages(messages, lo, hi)
-    if args.save_thumbs:
+    if window is not None:
+        lo, hi = max(lo, window.t_from), min(hi, window.t_to)
+    starts = [] if args.no_run_split else [t for t in run_windows(log.statuses) if lo <= t <= hi]
+    if args.save_thumbs or starts:
         messages = list(messages)
-    result = replay(messages, cfg, args.rate_hz, args.decode_reduction, keep_frames=args.peak_table)
-    if args.thumbs is not None and not thumbs_are_exact(args.thumbs):
-        result.frame_kind = "image"
-        notes.append(
-            "the thumbnails were made from the recorded camera stream: approximate, not the "
-            "counter's own frames"
-        )
-    print(format_report(result, source, notes, args.bucket_s))
-    if args.peak_table:
-        table = peak_table(result, args.lap_length_m, args.first_crossing_m)
-        span = (result.last_t or 0.0) - (result.first_t or 0.0)
-        fps = result.frames_processed / span if span > 0 else None
-        print()
-        if table is None:
-            print(
-                "peak table: no crossings could be placed (no reference frame, or no counted lap "
-                "to take the lap length from): give --lap-length-m and --first-crossing-m"
+    if starts:
+        bounds = [*starts, math.inf]
+        runs = [
+            (
+                f"run {i + 1} of {len(starts)} (counter reset at log time {a:.3f})",
+                [m for m in messages if a <= m.t < b],  # type: ignore[union-attr]
+                replace(cfg, start_speed_mps=0.0),
+                (a, b),
             )
-        else:
-            print("\n".join(render_peak_table(table, result.frame_kind, fps)))
-    if args.reference:
-        ref_count, ref_times = load_reference(args.reference)
-        print("\n" + "\n".join(reference_report(result.events, ref_count, ref_times)))
-    if args.trace_csv:
-        write_trace_csv(args.trace_csv, result)
-        print(f"\ntrace written to {args.trace_csv}")
+            for i, (a, b) in enumerate(itertools.pairwise(bounds))
+        ]
+        notes.append(
+            f"{len(starts)} counter runs in the bag (/lap/status): each replayed by a fresh counter "
+            "whose reference is the run's first frame (start_speed_mps=0)"
+        )
+    else:
+        runs = [("", messages, cfg, (lo, hi))]
+    summary: list[str] = []
+    for title, run_messages, run_cfg, (a, b) in runs:
+        result = replay(
+            run_messages, run_cfg, args.rate_hz, args.decode_reduction, keep_frames=args.peak_table
+        )
+        if args.thumbs is not None and not thumbs_are_exact(args.thumbs):
+            result.frame_kind = "image"
+            notes.append(
+                "the thumbnails were made from the recorded camera stream: approximate, not the "
+                "counter's own frames"
+            )
+        logged = [d for t, d in log.events if a <= t < b]
+        if title:
+            print(f"\n======== {title}")
+        print(format_report(result, source, notes, args.bucket_s, log.first_planner_t))
+        if log.events:
+            print(f"live counter logged {len(logged)} laps in this window (/lap/event)")
+        row = {
+            "run": title.split(" (")[0] or "all",
+            "logged": len(logged) if log.events else None,
+            "new": len(result.events),
+            "anchored": sum(1 for e in result.events if e.anchor == "odometry"),
+            "latency": max(
+                (t - e.crossing_time_s for e, t in zip(result.events[1:], result.emit_t[1:])),
+                default=None,
+            ),
+        }
+        if args.peak_table:
+            table = peak_table(
+                result,
+                args.lap_length_m,
+                args.first_crossing_m,
+                [float(d["distance_m"]) for d in logged if _is_number(d.get("distance_m"))],
+            )
+            span = (result.last_t or 0.0) - (result.first_t or 0.0)
+            fps = result.frames_processed / span if span > 0 else None
+            print()
+            if table is None:
+                print(
+                    "peak table: no crossings could be placed (no reference frame, or no counted "
+                    "lap to take the lap length from): give --lap-length-m and --first-crossing-m"
+                )
+            else:
+                print("\n".join(render_peak_table(table, result.frame_kind, fps)))
+                check = grid_check(result, table)
+                row.update(
+                    grid=check.grid,
+                    lost=check.lost,
+                    split=check.split,
+                    unclosed=check.unclosed,
+                    approx=fps if result.frame_kind != "thumb" else None,
+                )
+                print(
+                    f"grid check: {check.grid} true crossings; {check.counted} counted by the "
+                    f"camera, {check.anchored} odometry-anchored (offsets "
+                    + ", ".join(f"{o:+.2f} m" for o in check.anchor_offsets_m)
+                    + f"), lost (doubled lap) {check.lost or 'none'}, split by a false "
+                    f"crossing {check.split or 'none'}, not closed when the frames ended "
+                    f"{check.unclosed or 'none'}"
+                )
+        summary.append(_summary_line(row))
+        if args.reference:
+            ref_count, ref_times = load_reference(args.reference)
+            print("\n" + "\n".join(reference_report(result.events, ref_count, ref_times)))
+        if args.trace_csv:
+            path = args.trace_csv
+            if len(runs) > 1:
+                path = path.with_name(f"{path.stem}_run{len(summary)}{path.suffix}")
+            write_trace_csv(path, result)
+            print(f"\ntrace written to {path}")
+    if len(runs) > 1 or args.peak_table:
+        print(
+            "\nsummary (logged = the live counter's /lap/event; grid = true crossings of the peak"
+        )
+        print("table; new = this replay, of which anchored = odometry-anchored missed crossings)")
+        print("\n".join(summary))
     if args.save_thumbs:
         n = save_thumbs(args.save_thumbs, messages, args.decode_reduction)
         print(f"\n{n} thumbnails written to {args.save_thumbs}")
     return 0
+
+
+def _is_number(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _summary_line(row: dict[str, Any]) -> str:
+    out = f"{row['run']:>10s}: logged {row['logged'] if row['logged'] is not None else '-'}"
+    if "grid" in row:
+        out += f", grid {row['grid']}"
+    out += f", new {row['new']} (anchored {row['anchored']})"
+    if "grid" in row:
+        out += f", doubled {len(row['lost'])}, split {len(row['split'])}"
+        if row["unclosed"]:
+            out += f", last {len(row['unclosed'])} not closed at the end of the frames"
+    if row.get("latency") is not None:
+        out += f"; event latency max {row['latency']:.2f} s (lap 2 on)"
+    if "grid" in row:
+        if row.get("approx"):
+            out += f"  [approximate: record stream at {row['approx']:.1f} frames/s]"
+    return out
 
 
 if __name__ == "__main__":

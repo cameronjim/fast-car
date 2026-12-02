@@ -58,8 +58,10 @@ Prototype switch (owner decision 29, default off):
   bundle without a learned block (dyn-v0.1). With false the planner gets no extra parameter.
 * `driving_reference` (default false, S4) and `lap_gate_ratio` (0.85): passed to the lap counter this
   launch starts (not to one already in the graph). The peak frame of lap 1 becomes a second
-  reference and the counter's distance gate is the ratio times the lap length (alias guard);
-  events say which reference scored. With false nothing extra is passed. Not part of any profile.
+  reference and, from lap 2 (PLAN_PNP P5), the crossing is the best peak in a window from the
+  ratio to 1.25 times the lap length, or a missed lap placed by odometry (`anchor: odometry`,
+  doubtful in the lap memory); events say which reference scored. With false nothing extra is
+  passed. `profile:=prototype` and `profile:=lean` set true (P5).
 * `dynamics_mlp_float32` (default false, owner decision 30): the planner evaluates the learned MLP
   in single precision, about 1e-7 relative from the double pass, checked against the bundle's
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
@@ -73,14 +75,14 @@ Prototype profile (owner decision 29, default none):
   `lap_mode:=v1` with `dv1_variant:=K6`, `lap_source:=camera` and the session 2 lap settings
   (`lap_rate_hz` 30, ratio 0.75 / 1.5, `v_max_mps` 1.3) and, PLAN_PNP P4 and owner decision 45,
   `v_lap1_mps` 0.9, `v_cap_step_mps` 0.2, `recovery_enabled:=false`, `reset_on_brake:=false` and
-  `dynamics_mlp_float32:=true`. It only changes the DEFAULTS of those arguments (PROFILES below);
+  `dynamics_mlp_float32:=true`; PLAN_PNP P5 adds `driving_reference:=true`. It only changes the DEFAULTS of those arguments (PROFILES below);
   any argument given on the command line wins. `profile:=none` (default) changes nothing.
   `rt_sched` is not part of it (owner decision 45 runs it with `rt_sched:=on`; the app sends it).
 * `profile:=lean` (PLAN_PNP P1) is the stack of run 4 on 2026-11-30 with D v0: `backend:=net` with
   trackperc-v2, dyn-v0.1 (`dynamics_fast_mlp` and `dynamics_adaptation` false), `lap_mode:=v0`,
   `lap_source:=camera` and the same session 2 lap settings. Same mechanism; `rt_sched` stays a
   launch argument. PLAN_PNP P3 adds `recovery_enabled:=false` to it: no automatic reverse. PLAN_PNP
-  P4 sets `v_lap1_mps` 0.9 and `v_cap_step_mps` 0.2.
+  P4 sets `v_lap1_mps` 0.9 and `v_cap_step_mps` 0.2, P5 `driving_reference:=true`.
 * `v_cap_step_mps` (default empty: the lap node's own 0.1, PLAN_PNP P4): the D v0 cap change per
   clean lap. Empty passes nothing.
 * `reset_on_brake` (default false, PLAN_PNP P4): with a D v1 variant that resets on a change, an
@@ -166,7 +168,7 @@ _RT_SCHED_FILE = Path(__file__).resolve().with_name("rt_sched.py")
 # (docs/notes/pnp-dv1-k4-dev-2026-11.md); B12 stays "unsafe in sim". It runs capped (v_max_mps) with the owner on the
 # kill switch; fallbacks dv1_variant:=K3s, then lap_mode:=v0. Owner decision 45 makes it the car default with rt_sched:=on
 # (rt_sched stays a launch argument, P1 design); PLAN_PNP P4 adds lap 1 at 0.9, step 0.2, no automatic reverse, no reset
-# on a brake and the float32 MLP (with dynamics_fast_mlp).
+# on a brake and the float32 MLP (with dynamics_fast_mlp); P5 the counter's driving reference and expected-line window.
 PROFILE_NONE = "none"
 PROFILES: dict[str, dict[str, str]] = {
     PROFILE_NONE: {},
@@ -190,11 +192,13 @@ PROFILES: dict[str, dict[str, str]] = {
         "recovery_enabled": "false",
         "reset_on_brake": "false",
         "dynamics_mlp_float32": "true",
+        "driving_reference": "true",
     },
     # profile:=lean (PLAN_PNP P1, owner decisions 41 to 44): the stack of run 4 on 2026-11-30 with D v0 from 2026-11-23:
     # net perception v2, dyn-v0.1 (no learned block, so dynamics_fast_mlp has nothing to do), no adaptation, lap memory
     # v0 on the camera source with the session 2 lap settings. P4 (owner decision 43): lap 1 at 0.9, step 0.2.
-    # P3: no automatic reverse (4 reverses and an exhaustion in run 1 of 2026-11-30, none useful).
+    # P3: no automatic reverse (4 reverses and an exhaustion in run 1 of 2026-11-30, none useful). P5: the counter's
+    # driving reference and expected-line window.
     "lean": {
         "backend": "net",
         "perception_bundle": "/workspace/data/pnp/models/trackperc-v2-2026-11-14",
@@ -212,6 +216,7 @@ PROFILES: dict[str, dict[str, str]] = {
         "v_cap_step_mps": "0.2",
         "v_max_mps": "1.3",
         "recovery_enabled": "false",
+        "driving_reference": "true",
     },
 }
 
@@ -1548,19 +1553,21 @@ def generate_launch_description() -> LaunchDescription:
             ),
             DeclareLaunchArgument(
                 DRIVING_REFERENCE_ARG,
-                default_value="false",
+                default_value=_ProfileDefault(DRIVING_REFERENCE_ARG, "false"),
                 choices=["true", "false"],
                 description=(
                     "true: the camera lap counter this launch starts adds the peak frame of lap 1 "
-                    "as a second reference and gates a lap at lap_gate_ratio times the lap length "
-                    "(S4 alias guard). Only for the counter started here. false (default): the "
-                    "registered counter, nothing extra passed."
+                    "as a second reference and, from lap 2, takes the best peak in a window from "
+                    "lap_gate_ratio to 1.25 times the lap length; a window with none is a missed "
+                    "lap placed by odometry (S4, PLAN_PNP P5). Only for the counter started here. "
+                    "false (profile none): the registered counter, nothing extra passed. "
+                    "profile:=prototype and profile:=lean set true."
                 ),
             ),
             DeclareLaunchArgument(
                 LAP_GATE_RATIO_ARG,
                 default_value="0.85",
-                description="With driving_reference: the distance gate as a share of the lap length.",
+                description="With driving_reference: the window opens at this share of the lap length.",
             ),
             DeclareLaunchArgument(
                 MLP_FLOAT32_PARAM,

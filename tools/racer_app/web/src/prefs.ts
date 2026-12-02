@@ -143,7 +143,7 @@ export function prototypePatch(options: Options | null): Partial<Prefs["pnp"]> {
     dv1_variant: "K6",
     dynamics_fast_mlp: true,
     dynamics_mlp_float32: true,
-    driving_reference: false,
+    driving_reference: true, // PLAN_PNP P5: PROFILES["prototype"] of pnp.launch.py
     dynamics_adaptation: false,
     rt_sched: true,
     recovery_off: true,
@@ -186,7 +186,7 @@ export function leanPatch(options: Options | null): Partial<Prefs["pnp"]> {
     dv1_variant: "registered",
     dynamics_fast_mlp: false,
     dynamics_mlp_float32: false,
-    driving_reference: false,
+    driving_reference: true, // PLAN_PNP P5: PROFILES["lean"] of pnp.launch.py
     dynamics_adaptation: false,
     rt_sched: false,
     recovery_off: true,

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -335,7 +336,9 @@ def write_bag(
     yaw_topic="/odom",
     finish: bool = True,
     encode=lambda data: list(data),
+    strings: tuple = (),
 ) -> None:
+    """`strings`: (topic, log time, text) std_msgs/String messages (/lap/status, /lap/event)."""
     from mcap_ros2.writer import Writer
 
     with path.open("wb") as stream:
@@ -343,6 +346,9 @@ def write_bag(
         image_schema = writer.register_msgdef("sensor_msgs/msg/CompressedImage", IMAGE_DEF)
         odom_schema = writer.register_msgdef("nav_msgs/msg/Odometry", ODOM_DEF)
         thumb_schema = writer.register_msgdef("sensor_msgs/msg/Image", THUMB_DEF)
+        string_schema = writer.register_msgdef("std_msgs/msg/String", "string data")
+        for topic, t, text in strings:
+            writer.write_message(topic, string_schema, {"data": text}, log_time=round(t * 1e9))
         for m in msgs:
             log = round(m.t * 1e9)
             if m.kind == "thumb":
@@ -448,10 +454,18 @@ def test_bag_directory_with_two_cameras_needs_a_choice(tmp_path):
     write_bag(
         folder / "a_0.mcap",
         drive(0.2),
-        image_topics=("/camera/usb/image_raw/compressed", "/camera/csi0/image_raw/compressed"),
+        image_topics=("/camera/csi1/image_raw/compressed", "/camera/csi0/image_raw/compressed"),
     )
     with pytest.raises(SystemExit, match="several cameras"):
         lap_replay.main([str(folder)])
+
+
+def test_with_several_cameras_the_counters_usb_camera_is_taken():
+    counts = {"/camera/usb/record/compressed": 5, "/camera/csi0/record/compressed": 5}
+    assert lap_replay.pick_image_topic(counts, None) == "/camera/usb/record/compressed"
+    assert lap_replay.pick_image_topic(counts, "/camera/csi0/record/compressed").startswith(
+        "/camera/csi0"
+    )
 
 
 def test_a_bag_without_a_camera_is_reported(tmp_path):
@@ -932,3 +946,112 @@ def test_alias_fixture_the_registered_ratio_of_decision_21_is_not_what_the_full_
     assert LapConfig().lap_gate_ratio == 0.85
     events = _alias_replay(driving_reference=True, lap_gate_ratio=0.75).events
     assert len(events) == 4
+
+
+# ---- PLAN_PNP P5: runs of a session bag, the window rule, the grid check
+
+
+def test_run_windows_start_at_each_reset_or_restart():
+    st = [
+        (10.0, 0, "waiting", 0),
+        (11.0, 1, "running", 0),  # run 1: a reset after the node started
+        (12.0, 1, "running", 0),
+        (13.0, 1, "running", 2),
+        (20.0, 1, "running", 3),
+        (21.0, 1, "running", 0),  # run 2: a node restart whose first status is already running
+        (22.0, 1, "running", 1),
+        (30.0, 0, "waiting", 0),
+        (31.0, 1, "waiting", 0),  # reset, no frame yet
+        (32.0, 1, "running", 0),  # run 3
+        (40.0, 2, "running", 0),  # run 4: a second reset in the same node
+    ]
+    assert lap_replay.run_windows(st) == [10.0, 20.0, 31.0, 39.0]
+    assert lap_replay.run_windows([(5.0, 1, "running", 0)]) == [4.0]
+    assert lap_replay.run_windows([(5.0, 0, "waiting", 0), (6.0, None, "running", 0)]) == []
+
+
+def _alias_messages(shift_s: float = 0.0) -> list[Msg]:
+    return [replace(m, t=m.t + shift_s) for m in lap_replay.iter_thumbs_messages(ALIAS_FIXTURE)]
+
+
+def test_grid_check_counts_every_true_crossing_of_the_alias_fixture_with_the_window():
+    result = replay(
+        _alias_messages(),
+        LapConfig(start_speed_mps=0.0, driving_reference=True),
+        keep_frames=True,
+    )
+    table = lap_replay.peak_table(result)
+    check = lap_replay.grid_check(result, table)
+    assert all(e.anchor == "camera" for e in result.events)
+    assert check.grid >= 3 and check.counted == check.grid
+    assert check.lost == [] and check.split == [] and check.anchored == 0
+    # the registered counter fires early: its laps 2 and 3 are off the grid
+    early = replay(_alias_messages(), LapConfig(start_speed_mps=0.0), keep_frames=True)
+    bad = lap_replay.grid_check(early, lap_replay.peak_table(early))
+    assert bad.split and bad.lost
+
+
+def test_peak_table_starts_the_grid_a_lap_earlier_when_the_first_event_swallowed_one():
+    result = replay(
+        _alias_messages(),
+        LapConfig(start_speed_mps=0.0, driving_reference=True),
+        keep_frames=True,
+    )
+    table = lap_replay.peak_table(result, logged_distances=[3.4, 3.5, 3.45])
+    assert table is not None and table.lap_length_m == pytest.approx(3.45, abs=0.3)
+    assert table.first_station_m < 1.5 * table.lap_length_m
+
+
+def test_a_session_bag_is_replayed_run_by_run_and_summarised(tmp_path, capsys):
+    span = 70.0
+    run2 = _alias_messages(span)
+    msgs = _alias_messages() + run2
+    t0 = msgs[0].t
+
+    def status(t, reset, state, laps):
+        payload = {"state": state, "laps": laps, "reset_id": reset, "similarity": 1.0}
+        return ("/lap/status", t, json.dumps(payload))
+
+    strings = (
+        status(t0 - 0.5, 0, "waiting", 0),
+        status(t0 + 0.2, 1, "running", 0),
+        status(t0 + 30.0, 1, "running", 3),
+        status(t0 + span + 0.2, 1, "running", 0),
+        (
+            "/lap/event",
+            t0 + 20.0,
+            json.dumps({"lap": 1, "crossing_time_s": 1.0, "distance_m": 7.1}),
+        ),
+        ("/lap/event", t0 + span + 20.0, json.dumps({"lap": 1, "crossing_time_s": 2.0})),
+    )
+    bag = tmp_path / "session.mcap"
+    write_bag(bag, sorted(msgs, key=lambda m: m.t), strings=strings)
+    assert (
+        lap_replay.main(
+            [str(bag), "--peak-table", "--rate-hz", "30", "--param", "driving_reference=true"]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "======== run 1 of 2" in out and "======== run 2 of 2" in out
+    assert "2 counter runs in the bag" in out
+    assert "live counter logged 1 laps in this window" in out
+    assert "grid check:" in out and "anchor" in out
+    summary = out.split("\nsummary")[1]
+    assert "run 1 of 2: logged 1, grid" in summary and "run 2 of 2: logged 1" in summary
+    assert "doubled 0, split 0" in summary and "event latency max" in summary
+    # one run when asked
+    assert lap_replay.main([str(bag), "--no-run-split"]) == 0
+    assert "======== run" not in capsys.readouterr().out
+
+
+def test_the_report_marks_odometry_anchored_laps():
+    result = lap_replay.ReplayResult(cfg=LapConfig(driving_reference=True))
+    result.first_t = 0.0
+    result.events = [
+        LapEvent(1, 6.0, 6.0, 0.9, 6.0, 6.0, None, "standing", "camera"),
+        LapEvent(2, 6.0, 6.0, 0.5, 12.0, 6.0, None, "standing", "odometry"),
+    ]
+    text = lap_replay.format_report(result, "src", [], 1.0, planner_t=2.0)
+    assert "t_planner_s  anchor" in text and "odometry" in text
+    assert "laps counted: 2 (1 odometry-anchored: missed crossings)" in text

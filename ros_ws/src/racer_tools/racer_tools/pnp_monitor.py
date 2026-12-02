@@ -17,6 +17,10 @@ Inputs, as the node hands them over (attribute access, so the tests use plain na
 * the camera lap counter's JSON status (`/lap/status`, 1 Hz);
 * SafetyEvent (`/safety/events`).
 
+Warnings (`warnings`, a list of short names, also at the end of the log line): `counter_missed_2`
+when the camera counter's `/lap/status` says two or more laps in a row were missed (no crossing in
+the expected-line window, placed by odometry: PLAN_PNP P5).
+
 Running counts: BLOCKED ticks and the largest solve over the last second, planner sample-count
 decreases and planner restarts (the cycle counter going back) since the monitor started, and the
 safety engagements per source. Each input carries its age; an input older than its limit (or
@@ -86,6 +90,9 @@ STALE_S = {
 }
 #: The window of the running planner counts (s).
 WINDOW_S = 1.0
+#: PLAN_PNP P5: this many missed crossings in a row (the counter's `missed_streak`) is a warning.
+MISSED_STREAK_WARN = 2
+WARN_COUNTER_MISSED = "counter_missed_2"
 
 
 def _num(x: Any) -> float | None:
@@ -235,6 +242,8 @@ class Monitor:
             "last_lap_s": _round(d.get("last_lap_s"), 2),
             "best_lap_s": _round(d.get("best_lap_s"), 2),
             "camera_fresh": d.get("camera_fresh"),
+            "missed_streak": d.get("missed_streak"),
+            "missed_laps": d.get("missed_laps"),
         }
         self._t["counter"] = now_s
 
@@ -272,6 +281,14 @@ class Monitor:
         if self._last_event is not None:
             last = {k: v for k, v in self._last_event.items() if k != "t"}
             last["age_s"] = round(max(now_s - self._last_event["t"], 0.0), 3)
+        warnings = []
+        streak = self._counter.get("missed_streak")
+        if (
+            isinstance(streak, int)
+            and not isinstance(streak, bool)
+            and streak >= MISSED_STREAK_WARN
+        ):
+            warnings.append(WARN_COUNTER_MISSED)
         return {
             "schema": SCHEMA,
             "t": now_s,
@@ -291,6 +308,7 @@ class Monitor:
             "safety": {"engages": dict(sorted(self.engages.items())), "last": last},
             "stale": stale,
             "malformed": self.malformed,
+            "warnings": warnings,
         }
 
     @staticmethod
@@ -323,9 +341,11 @@ class Monitor:
             f"{pe.get('backend', '-')} {f(pe.get('latency_ms_p50'), '.1f')} ms | lap "
             f"{la.get('lap', '-')} {la.get('mode', '-')} cap {f(la.get('v_cap_mps'))} guide "
             f"{f(g.get('v_cap_mps'))} resets {la.get('resets', '-')} missed "
-            f"{la.get('missed_gates', '-')} | counter {c.get('laps', '-')} sim "
+            f"{la.get('missed_gates', '-')} | counter {c.get('laps', '-')}"
+            f"{'' if not c.get('missed_laps') else ' missed ' + str(c.get('missed_laps'))} sim "
             f"{f(c.get('similarity'))} | safety {engages} | stale "
             f"{','.join(snap['stale']) or '-'}"
+            + (f" | WARN {','.join(snap['warnings'])}" if snap.get("warnings") else "")
         )
 
 

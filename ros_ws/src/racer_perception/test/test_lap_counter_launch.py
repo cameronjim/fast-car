@@ -59,6 +59,8 @@ def test_launch_s4_switch_is_off_by_default_and_the_ratio_is_lapconfigs():
     cfg = LapConfig()
     assert defaults["driving_reference"] == "false" and cfg.driving_reference is False
     assert float(defaults["lap_gate_ratio"]) == cfg.lap_gate_ratio
+    for name in ("window_close_ratio", "window_floor", "peak_fall"):  # PLAN_PNP P5
+        assert float(defaults[name]) == getattr(cfg, name), name
     node = next(e for e in entities if isinstance(e, LaunchNode))
     context = LaunchContext()
     context.launch_configurations.update({**defaults, "driving_reference": "true"})

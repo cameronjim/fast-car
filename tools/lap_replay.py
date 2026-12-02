@@ -1288,9 +1288,8 @@ def _summary_line(row: dict[str, Any]) -> str:
             out += f", last {len(row['unclosed'])} not closed at the end of the frames"
     if row.get("latency") is not None:
         out += f"; event latency max {row['latency']:.2f} s (lap 2 on)"
-    if "grid" in row:
-        if row.get("approx"):
-            out += f"  [approximate: record stream at {row['approx']:.1f} frames/s]"
+    if "grid" in row and row.get("approx"):
+        out += f"  [approximate: record stream at {row['approx']:.1f} frames/s]"
     return out
 
 

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import iter_roles, iter_rule, proto
+from . import iter2_roles, iter_roles, iter_rule, proto
 
 LOG = logging.getLogger(__name__)
 
@@ -79,6 +79,10 @@ def config_grid():
             f"multi_step_from_one_capped_wd1e-2_gs_yaw2{tag}", MULTI_STEP_FROM_ONE, h,
             learn_ground_scale=True, loss_weights=(1.0, 2.0, 1.0),
         )  # fmt: skip
+        out[f"multi_step_from_one_capped_wd1e-2_gs_yaw3{tag}"] = cfg(
+            f"multi_step_from_one_capped_wd1e-2_gs_yaw3{tag}", MULTI_STEP_FROM_ONE, h,
+            learn_ground_scale=True, loss_weights=(1.0, 3.0, 1.0),
+        )  # fmt: skip
         out[f"multi_step_from_one_capped_wd1e-2_posw4{tag}"] = cfg(
             f"multi_step_from_one_capped_wd1e-2_posw4{tag}", MULTI_STEP_FROM_ONE, h,
             loss_weights=(0.25, 1.0, 4.0),
@@ -94,7 +98,8 @@ class Version:
     seeds: tuple[int, ...] = (0, 1, 2)
     width_tolerance: float = 0.01  # iter_rule.select_cost_aware
     # "all": older train roles + dyn-v0.7p's split parts; "pnp": dyn-v0.7p's split parts only
-    # (the 2026-11-15 and 2026-11-22 sessions, no older bag), both without session 2
+    # (the 2026-11-15 and 2026-11-22 sessions, no older bag), both without session 2; "pnp2":
+    # the second iteration (iter2_roles: "pnp" + session 2 + session 3 train and validation)
     data: str = "all"
 
 
@@ -170,27 +175,50 @@ class IterContext:  # pragma: no cover - real data
         self.vehicle = self.stage1.vehicle
         self.fvehicle = self.stage1.fvehicle
         self.parts = stages_proto.load_parts(self.root)
-        fit = iter_roles.fit_parts(self.parts)
         proto_args = replace_args(args, truth_only=False)
-        w1 = stages_proto.bag_segments(proto_args, fit, iter_roles.FIT_ROLES, self.vehicle)
-        w1 = [s for s in w1 if s.split in iter_roles.FIT_ROLES]
         data = getattr(args, "data", "all")
-        if data not in ("all", "pnp"):
-            raise SystemExit(f"--data {data!r}: all or pnp")
+        if data not in ("all", "pnp", "pnp2"):
+            raise SystemExit(f"--data {data!r}: all, pnp or pnp2")
         self.data = data
-        self.train = [*self.stage1.train, *w1] if data == "all" else list(w1)
-        iter_roles.check_fit_segments(
-            [s.name for s in self.train], [s.split for s in self.train],
-            [s.run.name for s in self.train],
-        )  # fmt: skip
+        if data == "pnp2":
+            self.s3_parts = load_s3_parts(self.root)
+            fit2 = iter2_roles.fit_parts(self.parts, self.s3_parts)
+            w2 = stages_proto.bag_segments(proto_args, fit2, ("train", "val", "dev"), self.vehicle)
+            self.train = [
+                replace(s, split=iter2_roles.fit_split(s.run.name, s.split)) for s in w2
+            ]
+            iter2_roles.check_fit_segments(
+                [s.name for s in self.train], [s.split for s in self.train]
+            )
+        else:
+            fit = iter_roles.fit_parts(self.parts)
+            w1 = stages_proto.bag_segments(proto_args, fit, iter_roles.FIT_ROLES, self.vehicle)
+            w1 = [s for s in w1 if s.split in iter_roles.FIT_ROLES]
+            self.train = [*self.stage1.train, *w1] if data == "all" else list(w1)
+            iter_roles.check_fit_segments(
+                [s.name for s in self.train], [s.split for s in self.train],
+                [s.run.name for s in self.train],
+            )  # fmt: skip
         val = [s for s in self.train if s.split == proto.VAL and s.run.has_odom]
         self.val = with_measured_direction(eval_set(val), val)
         self.v01 = self.stage1.v01().nominal
         self.v07p = read_bundle(args.models / V07P_ID).residual
         LOG.info(
-            "train %d segments (%d of dyn-v0.7p's split outside session 2); validation %d windows",
-            len(self.train), len(w1), len(self.val),
+            "train %d segments (data %s); validation %d windows",
+            len(self.train), data, len(self.val),
         )  # fmt: skip
+
+
+def load_s3_parts(root: Path) -> list[proto.RunPart]:  # pragma: no cover - real checkout
+    """The committed session 3 split (iter2_roles); an uncommitted or changed file is refused."""
+    from .stages_proto import git
+
+    path = root / iter2_roles.SPLIT_FILE
+    if git(root, "status", "--porcelain", "--", str(path)) or not git(
+        root, "ls-files", "--", str(path)
+    ):
+        raise SystemExit(f"{path} must be committed, unchanged, before any fit or score")
+    return iter2_roles.parse_split(path.read_text())
 
 
 def replace_args(args, **kw):
@@ -582,7 +610,7 @@ def main(argv: list[str]) -> int:  # pragma: no cover - real data
     parser.add_argument("--configs", default="")
     parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument("--label", default="run")
-    parser.add_argument("--data", default="all", choices=("all", "pnp"))
+    parser.add_argument("--data", default="all", choices=("all", "pnp", "pnp2"))
     parser.add_argument("--bags", type=Path, default=DATA_ROOT / "bags")
     parser.add_argument("--models", type=Path, default=DATA_ROOT / "pnp" / "models")
     parser.add_argument("--cache", type=Path, default=DATA_ROOT / "pnp" / "cache")

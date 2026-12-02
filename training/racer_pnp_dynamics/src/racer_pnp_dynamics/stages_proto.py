@@ -43,6 +43,9 @@ BAG_DIRS = {
     "2026-11-23T03-50-32_car_teleop": DATA_ROOT / "session-2026-11-22",
     "2026-11-24T04-36-54_car_teleop": DATA_ROOT / "session-2026-11-23",
 }
+PROTO_BAGS = tuple(BAG_DIRS)  # the bags of dyn-v0.7p's split (`split`)
+# session 3 (2026-11-30), read only by the second dynamics iteration (iter2_roles)
+BAG_DIRS["2026-12-01T05-50-01_car_teleop"] = DATA_ROOT / "session-2026-11-30"
 V05_BAGS = frozenset(b for b in BAG_DIRS if b.startswith("2026-11-16"))
 SESSION_OF = {b: ("2026-11-15" if b in V05_BAGS else b[:10]) for b in BAG_DIRS}
 
@@ -72,7 +75,7 @@ def pointer_dir(root: Path) -> Path:
 
 def runs_tables(cache: Path) -> tuple[dict[str, list[dict]], dict[str, float]]:  # pragma: no cover
     runs, first = {}, {}
-    for bag in BAG_DIRS:
+    for bag in PROTO_BAGS:
         path = cache / f"{bag}.runs-v05.json"
         if not path.is_file():
             raise SystemExit(
@@ -383,7 +386,7 @@ def export_cmd(args) -> int:  # pragma: no cover - real data
             f"development split {export.sha256_text(split_text)} (training/pnp_models/"
             f"{proto.MODEL_ID}/dev-split.yaml), truth T2"
         ),
-        *[f"bag {b}" for b in sorted(BAG_DIRS)],
+        *[f"bag {b}" for b in sorted(PROTO_BAGS)],
     ]
     metrics = {
         "status": "prototype, unregistered (owner decision 29); not a gate result",

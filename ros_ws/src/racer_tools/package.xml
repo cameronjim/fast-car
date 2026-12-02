@@ -19,7 +19,9 @@
     (racer_tools/scan_check.py is the pure, L1-tested statistics and pass/fail logic). The
     optional camera bring-up (outside the thesis) adds camera_check: listens to a
     sensor_msgs/CompressedImage topic and fails below a frame-rate threshold or on an
-    unexpected resolution (racer_tools/frame_check.py is the pure, L1-tested logic).
+    unexpected resolution (racer_tools/frame_check.py is the pure, L1-tested logic). PLAN_PNP
+    P1 adds pnp_monitor_node: reads the Plug-and-Play status topics and publishes one JSON line
+    on /pnp/monitor at 5 Hz (racer_tools/pnp_monitor.py is the pure, L1-tested logic).
   </description>
   <maintainer email="64621038+cameronjim@users.noreply.github.com">cameronjim</maintainer>
   <license>TODO: License declaration</license>
@@ -32,6 +34,9 @@
   <depend>nav_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>racer_msgs</depend>
+  <depend>racer_pnp_msgs</depend>
   <!-- tools/gen_params.py's own dependencies (racer_tools/vehicle_params_loader.py loads it
        in-process on the system python3 ament_python nodes run under; see that module's
        docstring for why this differs from sim/racer_gym's approach). -->

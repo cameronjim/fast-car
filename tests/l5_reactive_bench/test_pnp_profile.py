@@ -42,6 +42,25 @@ def test_prototype_maps_every_key_and_moves_the_bundles():
     assert notes["not_applied"] == {"lap_counter": "true", "lap_rate_hz": proto["lap_rate_hz"]}
 
 
+def test_lean_maps_every_key_with_no_learned_switch_and_d_v0():
+    lean = pp.load_profiles(LAUNCH)["lean"]
+    argv, notes = pp.profile_argv(lean, MODELS)
+
+    def value(opt):
+        return argv[argv.index(opt) + 1]
+
+    assert value("--backend") == "net"
+    assert value("--dynamics-bundle") == MODELS + "/dyn-v0.1-2026-11-12"
+    assert value("--perception-bundle") == MODELS + "/trackperc-v2-2026-11-14"
+    assert "--no-dynamics-fast-mlp" in argv and "--no-dynamics-adaptation" in argv
+    assert value("--lap-memory") == "v0" and "--dv1-variant" not in argv
+    assert value("--v-lap1-mps") == "0.5" and value("--v-max-mps") == "1.3"
+    i = argv.index("--lap-length-ratio")
+    assert argv[i + 1 : i + 3] == ["0.75", "1.5"]
+    assert value("--lap-source") == "truth" and "--sim-time" in argv
+    assert notes["not_applied"] == {"lap_counter": "true", "lap_rate_hz": "30.0"}
+
+
 def test_an_unknown_profile_key_refuses():
     with pytest.raises(ValueError, match="does not know"):
         pp.profile_argv({"backend": "net", "rt_sched": "on"}, MODELS)

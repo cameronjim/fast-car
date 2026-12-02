@@ -1900,7 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pnp-profile",
         default="none",
-        help="driver pnp: a pnp.launch.py profile (none, prototype): its defaults go in front of "
+        help="driver pnp: a pnp.launch.py profile (none, prototype, lean): its defaults go in front of "
         "this command line, so an argument given here still wins (tests/l5_reactive_bench/"
         "pnp_profile.py: lap_source camera runs on the simulator's lap oracle)",
     )

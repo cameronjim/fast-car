@@ -48,17 +48,29 @@ class Bag:
 
     def planner(
         self, t: float, state: int = 1, cmd: float = 1.0, est: float = 1.0, reason: int = 0,
-        samples: int = 256, solve: float = 0.002, clear: float = 0.3,
+        samples: int = 256, solve: float = 0.002, clear: float = 0.3, cap: float = 1.0,
+        cycle: int | None = None, age: float = 0.1, conf: float = 1.0,
     ) -> None:  # fmt: skip
         self.add(
             t,
             sc.TOPIC_PLANNER,
             SimpleNamespace(
                 header=SimpleNamespace(stamp=_stamp(t)), state=state, cmd_speed_mps=cmd,
-                est_speed_mps=est, v_cap_mps=1.0, plan_min_clearance_m=clear,
+                est_speed_mps=est, v_cap_mps=cap, plan_min_clearance_m=clear,
                 solve_time_s=solve, samples=samples, block_reason=reason,
+                cycle=round(t / DT) + 1 if cycle is None else cycle, track_age_s=age,
+                track_confidence=conf,
             ),
         )  # fmt: skip
+
+    def timing(self, t: float, cycle: int, limiter: int) -> None:
+        self.add(t, sc.TOPIC_TIMING, SimpleNamespace(cycle=cycle, speed_limiter=limiter))
+
+    def guidance(self, t: float, cap: float) -> None:
+        self.add(t, sc.TOPIC_GUIDANCE, SimpleNamespace(v_cap_mps=cap))
+
+    def log(self, t: float, level: int, name: str, msg: str) -> None:
+        self.add(t, sc.TOPIC_ROSOUT, SimpleNamespace(level=level, name=name, msg=msg))
 
     def odom(self, t: float, v: float) -> None:
         self.add(
@@ -490,3 +502,340 @@ def test_cut_session_fixture_keeps_the_axis_and_the_window(tmp_path: Path) -> No
     assert run[0] == pytest.approx(1256.0, abs=0.05) and run[1] <= 1257.5
     assert d.t0_log_s == pytest.approx(sc.read_bag(FIX).t0_log_s)
     assert math.isfinite(run[1])
+
+
+# ---- P1 of docs/research/PLAN_PNP.md ----------------------------------------------------------------
+
+
+def _set_planner(b: Bag, t_from: float, t_to: float, **fields: Any) -> None:
+    """Overwrite fields of the planner ticks in [t_from, t_to)."""
+    for m in b.msgs:
+        if m[1] == sc.TOPIC_PLANNER and t_from - 1e-6 <= (m[0] - T0_NS) / 1e9 < t_to - 1e-6:
+            for k, v in fields.items():
+                setattr(m[2], k, v)
+
+
+def _set_odom(b: Bag, t_from: float, t_to: float, v: float) -> None:
+    for m in b.msgs:
+        if m[1] == sc.TOPIC_ODOM and t_from - 1e-6 <= (m[0] - T0_NS) / 1e9 < t_to - 1e-6:
+            m[2].twist.twist.linear.x = v
+
+
+def test_a_cycle_restart_with_no_gap_starts_a_run_and_the_boundary_says_why() -> None:
+    b = Bag()
+    b.drive(0.0, 2.0)
+    for k in range(50):  # a new planner process 0.1 s later: cycle counts from 1 again
+        b.planner(2.1 + k * DT, cycle=k + 1)
+    b.drive(10.0, 11.0)  # a gap of 5.92 s, the cycle counter going on
+    d = b.data()
+    sl = sc.run_slices(d)
+    assert [why for _, _, why in sl] == ["first", "cycle_restart", "gap"]
+    doc = sc.analyse(d)
+    bd = [r["boundary"] for r in doc["runs"]]
+    assert [x["ticks"] for x in bd] == [101, 50, 51]
+    assert bd[1]["first_cycle"] == 1 and bd[1]["last_cycle"] == 50
+    assert bd[1]["start_status_s"] == pytest.approx(2.1)
+    assert doc["status_t0_s"] == 0.0
+    text = sc.markdown(doc)
+    assert "| 2 | 50 | 1 to 50 | 2.10 |" in text and "cycle_restart" in text
+
+
+def test_blocked_episodes_split_by_reason_with_the_state_at_entry() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0, cap=1.2, clear=0.25)
+    _set_planner(b, 5.0, 5.1, state=sc.STATE_BLOCKED, block_reason=2, est_speed_mps=0.9)
+    _set_planner(b, 5.1, 5.2, state=sc.STATE_BLOCKED, block_reason=5)  # same stretch, new reason
+    _set_planner(b, 8.0, 8.04, state=sc.STATE_BLOCKED, block_reason=2)
+    _set_planner(b, 4.98, 5.0, cmd_speed_mps=0.7)
+    b.timing(4.981, round(4.98 / DT) + 1, 5)  # the tick before the first block: lap bound
+    b.timing(5.001, round(5.0 / DT) + 1, 0)
+    be = sc.blocked_episodes(b.data(), 0.0, 10.0)
+    assert be["count"] == 3
+    assert be["by_reason"] == {
+        "below_speed_floor": {"episodes": 2, "ticks": 7},
+        "recovery_exhausted": {"episodes": 1, "ticks": 5},
+    }
+    first = be["episodes"][0]
+    assert first["t_status_s"] == pytest.approx(5.0)
+    assert first["speed_mps"] == pytest.approx(0.9)
+    assert first["cmd_before_mps"] == pytest.approx(0.7)
+    assert first["cap_mps"] == pytest.approx(1.2) and first["clearance_m"] == pytest.approx(0.25)
+    assert first["limiter"] == "none" and first["limiter_before"] == "lap_bound"
+    assert be["episodes"][2]["limiter"] is None  # no timing message for that cycle
+
+
+def test_command_drops_name_every_cause() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0)
+    _set_planner(b, 2.0, 2.1, state=sc.STATE_BLOCKED, block_reason=2, cmd_speed_mps=0.0)
+    _set_planner(b, 4.0, 4.02, state=0, cmd_speed_mps=0.0)  # STARTING
+    _set_planner(b, 6.0, 6.02, cmd_speed_mps=0.1, v_cap_mps=0.5)
+    _set_planner(b, 8.0, 8.02, cmd_speed_mps=0.3)
+    _set_planner(b, 9.0, 9.02, cmd_speed_mps=0.65)  # 65 percent: not a drop
+    # a late tick at 7.0: its stamp 80 ms after the one before
+    for m in b.msgs:
+        if m[1] == sc.TOPIC_PLANNER and abs((m[0] - T0_NS) / 1e9 - 7.0) < 1e-6:
+            m[2].header.stamp = _stamp(7.06)
+            m[2].cmd_speed_mps = 0.2
+    b.safety(8.0, "ttc", severity=2)
+    drops = sc.command_drops(b.data(), 0.0, 10.0)
+    by_t = {round(x["t_status_s"], 2): x for x in drops}
+    assert sorted(by_t) == [2.0, 4.0, 6.0, 7.0, 8.0]
+    assert by_t[2.0]["causes"] == ["block below_speed_floor"]
+    assert by_t[4.0]["causes"] == ["state STARTING"] and by_t[4.0]["state"] == "STARTING"
+    assert by_t[6.0]["causes"] == ["cap 1.00 to 0.50"]
+    assert by_t[7.0]["causes"] == ["tick gap 80 ms"]
+    assert by_t[8.0]["causes"] == ["safety ttc"]
+    assert by_t[2.0]["from_mps"] == pytest.approx(1.0) and by_t[2.0]["to_mps"] == 0.0
+
+
+def test_a_drop_with_no_cause_found_says_so_and_a_slow_command_is_not_a_drop() -> None:
+    b = Bag()
+    b.drive(0.0, 4.0, cmd=0.15)
+    _set_planner(b, 1.0, 1.02, cmd_speed_mps=0.0)  # from 0.15: under DROP_FROM_MPS
+    _set_planner(b, 2.0, 3.0, cmd_speed_mps=0.8)
+    _set_planner(b, 3.0, 3.02, cmd_speed_mps=0.1)
+    (x,) = sc.command_drops(b.data(), 0.0, 4.0)
+    assert x["t_status_s"] == pytest.approx(3.0) and x["causes"] == ["unexplained"]
+
+
+def test_wheel_locks_are_found_merged_and_kept_inside_the_run() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0, v=0.6)
+    _set_odom(b, 3.0, 3.5, 0.02)  # 0.6 to 0.02 in one sample: a lock, 25 samples, one event
+    _set_planner(b, 2.8, 3.0, cmd_speed_mps=0.0, state=sc.STATE_BLOCKED)
+    b.safety(2.7, "ttc", severity=2)
+    _set_odom(b, 6.0, 6.2, 0.35)  # a slow fall: 0.6 to 0.35 to 0.05 over 0.2 + 0.2 s ...
+    _set_odom(b, 6.2, 6.5, 0.05)  # ... the last 0.4 m/s sample is 0.22 s before: a lock too
+    _set_odom(b, 8.0, 8.3, 0.3)  # under 0.4 first for 0.3 s, then 0.05: no lock
+    _set_odom(b, 8.3, 8.6, 0.05)
+    for k in range(10):  # after the run: not counted
+        b.odom(12.0 + k * DT, 0.6 if k < 5 else 0.0)
+    locks = sc.wheel_locks(b.data(), 0.0, 10.0)
+    assert [round(x["t_status_s"], 2) for x in locks] == [3.0, 6.2]
+    first = locks[0]
+    assert first["speed_before_mps"] == pytest.approx(0.6)
+    assert first["speed_mps"] == pytest.approx(0.02)
+    assert first["cmd_min_mps"] == 0.0 and first["planner_states"] == ["BLOCKED", "DRIVING"]
+    assert first["safety"] == ["ttc"]
+    assert locks[1]["safety"] == []
+
+
+def test_a_fall_slower_than_the_lock_window_is_not_a_lock() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0, v=0.6)
+    _set_odom(b, 6.0, 6.24, 0.35)  # the last sample over 0.4 is at 5.98, 0.26 s before 6.24
+    _set_odom(b, 6.24, 6.5, 0.05)
+    assert sc.wheel_locks(b.data(), 0.0, 10.0) == []
+
+
+def _cap_bag() -> Bag:
+    """Laps of 5 s at a logged cap of 1.3; lap 3 with the guidance at 0.5 for 2 s mid lap, lap 4
+    with the planner scaling the cap down for 0.5 s, and a 0.1 s dip after the lap 1 event."""
+    b = Bag()
+    b.drive(0.0, 20.0, cap=1.3)
+    for k in range(int(20 / 0.1)):
+        t = k * 0.1
+        b.guidance(t, 0.5 if 11.5 <= t < 13.5 else 1.3)
+    _set_planner(b, 11.52, 13.52, v_cap_mps=0.5)
+    _set_planner(b, 16.0, 16.5, v_cap_mps=0.7)
+    _set_planner(b, 5.0, 5.1, v_cap_mps=0.6)
+    for lap, t in ((1, 5.0), (2, 10.0), (3, 15.0), (4, 19.9)):
+        b.lap(t, lap, 5.5, cap=1.3)
+    return b
+
+
+def test_the_planner_cap_against_the_lap_cap_shows_a_mid_lap_drop() -> None:
+    cap = sc.cap_check(_cap_bag().data(), 0.0, 20.0)
+    assert [x["lap"] for x in cap["laps"]] == [1, 2, 3, 4]
+    assert cap["laps"][2]["planner_cap_min_mps"] == pytest.approx(0.5)
+    assert cap["laps"][2]["ticks_low"] == 100
+    guid, scaling = cap["drops"]  # the 0.1 s dip after lap 1 is too short to count
+    assert guid["lap"] == 3 and guid["t_status_s"] == pytest.approx(11.52)
+    assert guid["duration_s"] == pytest.approx(1.98) and guid["from"] == "lap_guidance"
+    assert guid["planner_cap_mps"] == pytest.approx(0.5)
+    assert guid["lap_cap_mps"] == pytest.approx(1.3)
+    assert scaling["lap"] == 4 and scaling["from"] == "planner_scaling"
+    assert scaling["guidance_cap_mps"] == pytest.approx(1.3)
+    (fall,) = cap["guidance_falls"]
+    assert fall["t_status_s"] == pytest.approx(11.5) and fall["mid_lap"]
+    assert (fall["from_mps"], fall["to_mps"]) == (pytest.approx(1.3), pytest.approx(0.5))
+
+
+def test_a_guidance_fall_at_a_lap_event_is_not_mid_lap() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0)
+    b.guidance(4.0, 1.3)
+    b.guidance(5.2, 1.2)
+    b.lap(5.0, 1, 5.5, cap=1.3)
+    (fall,) = sc.cap_check(b.data(), 0.0, 10.0)["guidance_falls"]
+    assert not fall["mid_lap"]
+
+
+def test_sample_count_changes_are_counted_from_the_status_messages() -> None:
+    b = Bag()
+    for k, n in enumerate([512, 256, 320, 400, 200, 250, 250, 128]):
+        b.planner(k * DT, samples=n)
+    s = sc.sample_changes(b.data(), 0.0, 1.0)
+    assert (s["decreases"], s["increases"], s["min"]) == (3, 3, 128)
+    assert s["first_decreases_status_s"] == [0.02, 0.08, 0.14]
+
+
+def test_track_age_confidence_and_the_deepest_dips() -> None:
+    b = Bag()
+    b.drive(0.0, 10.0)
+    _set_planner(b, 2.0, 2.2, track_confidence=0.6, track_age_s=0.3)
+    _set_planner(b, 2.1, 2.12, track_confidence=0.4)
+    _set_planner(b, 5.0, 5.04, track_confidence=0.0)
+    _set_planner(b, 7.0, 7.1, track_confidence=0.9, state=sc.STATE_BLOCKED)  # not DRIVING
+    tq = sc.track_quality(b.data(), 0.0, 10.0)
+    assert tq["driving_ticks"] == 501 - 5
+    assert tq["age_over_full_ticks"] == 10
+    assert tq["conf_under_1_ticks"] == 12 and tq["conf_zero_ticks"] == 2
+    assert tq["dips"] == 2
+    first, second = tq["deepest_dips"]
+    assert first["conf_min"] == 0.0 and first["t_status_s"] == pytest.approx(5.0)
+    assert second["conf_min"] == pytest.approx(0.4) and second["ticks"] == 10
+    assert second["track_age_at_min_s"] == pytest.approx(0.3)
+    assert tq["age_s"]["max"] == pytest.approx(0.3)
+
+
+def test_lap_resets_from_the_status_list_and_a_new_lap_node() -> None:
+    b = Bag()
+    b.drive(0.0, 30.0)
+    b.status(1.0, resets=[])
+    b.status(5.0, resets=[{"lap": 11, "reason": "brake_where_bound_above_lap1_cap"}])
+    b.status(6.0, resets=[{"lap": 11, "reason": "brake_where_bound_above_lap1_cap"}])
+    b.status(10.0)  # no key: nothing
+    b.status(20.0, resets=[{"lap": 2, "reason": "length"}, {"lap": 4, "reason": "length"}])
+    b.status(21.0, resets=[{"lap": 6, "reason": "closure"}])  # shorter: a new lap node
+    b.status(22.0, resets="bad")
+    out = sc.lap_resets(b.data(), 0.0, 30.0)
+    assert [(x["lap"], x["reason"]) for x in out] == [
+        (11, "brake_where_bound_above_lap1_cap"),
+        (2, "length"),
+        (4, "length"),
+        (6, "closure"),
+    ]
+    assert out[0]["t_status_s"] == pytest.approx(5.0)
+    assert sc.lap_resets(b.data(), 0.0, 3.0) == []
+
+
+def test_warnings_grouped_by_node_and_text_without_numbers() -> None:
+    b = Bag()
+    b.planner(0.0)
+    b.log(1.0, 30, "mppi_planner_node", "sample count 512 -> 256 (last solve 40.9 ms)")
+    b.log(2.0, 30, "mppi_planner_node", "sample count 256 -> 128 (last solve 17.4 ms)")
+    b.log(3.0, 20, "mppi_planner_node", "sample count 128 -> 160 (last solve 2.0 ms)")  # INFO
+    b.log(
+        4.0,
+        30,
+        "lap_memory_node",
+        "lap memory reset after lap 11: brake_where_bound_above_lap1_cap",
+    )
+    b.log(
+        5.0,
+        40,
+        "mppi_planner_node",
+        "plan stale: the newest plan is 0.121 s old, publishing speed 0",
+    )
+    w = sc.warnings(b.data())
+    assert [(g["node"], g["level"], g["count"]) for g in w] == [
+        ("mppi_planner_node", "WARN", 2),
+        ("lap_memory_node", "WARN", 1),
+        ("mppi_planner_node", "ERROR", 1),
+    ]
+    assert w[0]["pattern"] == "sample count # -> # (last solve # ms)"
+    assert (w[0]["first_status_s"], w[0]["last_status_s"]) == (1.0, 2.0)
+    assert w[1]["pattern"] == "lap memory reset after lap #: brake_where_bound_above_lap1_cap"
+    assert w[2]["pattern"] == "plan stale: the newest plan is # s old, publishing speed #"
+
+
+def test_the_p1_tables_in_the_report_text() -> None:
+    b = _cap_bag()
+    _set_planner(b, 8.0, 8.06, state=sc.STATE_BLOCKED, block_reason=2, cmd_speed_mps=0.0)
+    _set_odom(b, 8.1, 8.3, 0.0)
+    b.status(9.0, resets=[{"lap": 1, "reason": "brake_where_bound_above_lap1_cap"}])
+    b.log(9.5, 30, "lap_memory_node", "lap memory reset after lap 1: x")
+    text = sc.markdown(sc.analyse(b.data()))
+    assert "BLOCKED episodes: 1 (below_speed_floor 1 (3 ticks))." in text
+    assert "- t=8.00: below_speed_floor, 3 ticks" in text
+    assert "cause block below_speed_floor" in text
+    assert "Wheel locks: 1" in text and "- t=8.10: wheel 1.00 to 0.00 m/s" in text
+    assert "lap 3 logged 1.30, planner 0.50 for 1.98 s" in text
+    assert "Guidance cap falls: t=11.50 1.30 to 0.50 (mid lap)." in text
+    assert "Sample count (status messages): 0 decreases" in text
+    assert "Lap memory resets: t=9.00 after lap 1: brake_where_bound_above_lap1_cap." in text
+    assert "1 x lap_memory_node WARN: lap memory reset after lap #: x" in text
+    quiet = Bag()
+    quiet.drive(0.0, 2.0)
+    qt = sc.markdown(sc.analyse(quiet.data()))
+    assert "BLOCKED episodes: 0." in qt and "Wheel locks: 0." in qt
+    assert "Guidance cap falls: none." in qt and "Lap memory resets: none." in qt
+    assert "/rosout WARN and higher, grouped: 0 groups." in qt
+
+
+# ---- L4: a cut of the 2026-11-30 bag (docs/research/VERIFY_PNP.md) ------------------------------------
+
+FIX_1130 = Path(__file__).parent / "fixtures" / "pnp_session_2026_11_30_cut.mcap"
+
+
+@pytest.fixture(scope="module")
+def real1130() -> dict[str, Any]:
+    d = sc.read_bag(FIX_1130)
+    assert all(rep.complete for rep in d.reports)
+    return sc.analyse(d)
+
+
+def _bag_s(doc: dict[str, Any], t_status_s: float) -> float:
+    """The 2026-11-30 status axis (VERIFY_PNP) on the bag axis: the first status was at 239.723."""
+    return t_status_s + 239.723
+
+
+def test_1130_cut_runs_split_on_the_planner_restart(real1130: dict[str, Any]) -> None:
+    splits = [r["boundary"]["split"] for r in real1130["runs"]]
+    assert splits == ["first", "cycle_restart", "gap", "gap"]
+
+
+def test_1130_cut_the_mid_lap_cap_drop_of_run_three(real1130: dict[str, Any]) -> None:
+    run = real1130["runs"][0]
+    (drop,) = run["cap"]["drops"]
+    assert drop["t_s"] == pytest.approx(_bag_s(real1130, 677.77), abs=0.02)
+    assert drop["lap"] == 9 and drop["lap_cap_mps"] == pytest.approx(1.3, abs=0.01)
+    assert drop["planner_cap_mps"] == pytest.approx(0.5, abs=0.01)
+    assert drop["duration_s"] == pytest.approx(5.6, abs=0.1)
+    assert drop["from"] == "lap_guidance"
+    (cmd,) = run["command_drops"]
+    assert cmd["causes"] == ["cap 1.30 to 0.50"]
+
+
+def test_1130_cut_the_reset_after_lap_eleven_and_its_block(real1130: dict[str, Any]) -> None:
+    run = real1130["runs"][1]
+    (reset,) = run["lap_resets"]
+    assert reset["lap"] == 11 and reset["reason"] == "brake_where_bound_above_lap1_cap"
+    assert reset["t_s"] == pytest.approx(_bag_s(real1130, 899.24), abs=0.05)
+    (ep,) = run["blocked_episodes"]["episodes"]
+    assert ep["t_s"] == pytest.approx(_bag_s(real1130, 899.28), abs=0.02)
+    assert ep["ticks"] == 14 and ep["cap_mps"] == pytest.approx(0.5, abs=0.01)
+    assert ep["speed_mps"] == pytest.approx(1.14, abs=0.01)
+    assert ep["clearance_m"] == pytest.approx(0.189, abs=0.001)
+    assert [x["causes"] for x in run["command_drops"]] == [
+        ["safety ttc"],
+        ["block below_speed_floor", "safety ttc"],
+    ]
+    (fall,) = run["cap"]["guidance_falls"]
+    assert fall["mid_lap"] and fall["to_mps"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_1130_cut_the_two_wheel_locks_at_the_lap_bound(real1130: dict[str, Any]) -> None:
+    for run, t_lock, t_block in (
+        (real1130["runs"][2], 931.8, 931.66),
+        (real1130["runs"][3], 950.6, 950.50),
+    ):
+        (lock,) = run["wheel_locks"]
+        assert lock["t_s"] == pytest.approx(_bag_s(real1130, t_lock), abs=0.05)
+        assert lock["speed_mps"] < 0.1 and lock["speed_before_mps"] > 0.6
+        assert lock["cmd_min_mps"] == 0.0
+        first = run["blocked_episodes"]["episodes"][0]
+        assert first["t_s"] == pytest.approx(_bag_s(real1130, t_block), abs=0.02)
+        assert first["limiter_before"] == "lap_bound"

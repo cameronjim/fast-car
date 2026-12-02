@@ -55,6 +55,9 @@ def _context(**overrides: str) -> LaunchContext:
         "deskew": "false",
         "shadow_perception_bundle": "",
         "params_file": "",
+        # the monitor (PLAN_PNP P1) is off here so the node and action counts below are the
+        # driver's; test_monitor_* cover it
+        "monitor": "false",
     }
     configs.update(overrides)
     context = LaunchContext()
@@ -121,9 +124,11 @@ def test_argument_defaults() -> None:
         "dynamics_mlp_float32": "false",
         "driving_reference": "false",
         "lap_gate_ratio": "0.85",
+        "monitor": "true",
         "params_file": "",
     }
-    assert declared["profile"].choices == ["none", "prototype"]
+    assert declared["profile"].choices == ["none", "prototype", "lean"]
+    assert declared["monitor"].choices == ["true", "false"]
     assert declared["rt_sched"].choices == ["off", "on"]
     assert declared["deskew"].choices == ["true", "false"]
     assert declared["dynamics_adaptation"].choices == ["true", "false"]
@@ -1489,3 +1494,76 @@ def test_profile_prototype_builds_the_whole_learned_stack(monkeypatch, tmp_path)
     assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
     # nothing on the command path changed
     assert not any("/drive" in str(getattr(a, "_Node__remappings", "")) for a in actions)
+
+
+# profile:=lean (PLAN_PNP P1): the stack of run 4 on 2026-11-30 with D v0.
+def test_profile_lean_sets_its_defaults() -> None:
+    c = _declared_context("lean").launch_configurations
+    assert c["backend"] == "net"
+    assert c["perception_bundle"].endswith("/trackperc-v2-2026-11-14")
+    assert c["dynamics_bundle"].endswith("/dyn-v0.1-2026-11-12")
+    assert c["dynamics_fast_mlp"] == "false" and c["dynamics_adaptation"] == "false"
+    assert c["lap_memory"] == "true" and c["lap_mode"] == "v0"
+    assert c["lap_source"] == "camera" and c["lap_counter"] == "true"
+    assert float(c["lap_rate_hz"]) == 30.0
+    assert (float(c["lap_length_ratio_min"]), float(c["lap_length_ratio_max"])) == (0.75, 1.5)
+    assert float(c["v_lap1_mps"]) == 0.5 and float(c["v_max_mps"]) == 1.3
+    # not part of the profile: rt_sched stays a launch argument, the P4 lap values are not here
+    assert c["rt_sched"] == "off" and c["dv1_variant"] == "registered"
+    assert c["deskew"] == "false" and c["lap_shadow"] == "" and c["monitor"] == "true"
+
+
+def test_profile_lean_explicit_arguments_win() -> None:
+    c = _declared_context("lean", v_lap1_mps="0.9", lap_mode="observe").launch_configurations
+    assert c["v_lap1_mps"] == "0.9" and c["lap_mode"] == "observe"
+    assert c["lap_source"] == "camera"
+
+
+def test_profile_lean_builds_d_v0_with_no_learned_switch(monkeypatch, tmp_path) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    monkeypatch.setattr(m, "lap_counter_in_graph", lambda *a, **k: True)
+    context = _declared_context(
+        "lean", dynamics_bundle=_bundle(tmp_path, v_max=1.3), params_file="", monitor="false"
+    )
+    actions = m._make_actions(context)
+    q = _flat_params(_planner_of(actions))
+    p = _flat_params(_laps_nodes(actions)[0])
+    assert "dynamics_fast_mlp" not in q and "dynamics_adaptation" not in q
+    assert q["use_lap_guidance"] is True and q["v_max_mps"] == 1.3
+    assert q["v_no_guidance_mps"] == 0.5
+    assert p["lap_mode"] == "v0" and p["lap_source"] == "camera"
+    assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
+    for k in m.DV1_VARIANTS["K6"][1]:
+        assert k not in q, k
+
+
+# monitor (PLAN_PNP P1): on by default, a view only.
+def _monitor_nodes(actions) -> list:
+    from launch_ros.actions import Node
+
+    return [a for a in actions if isinstance(a, Node) and a.node_executable == "pnp_monitor_node"]
+
+
+def test_monitor_true_adds_the_node_and_its_exit_does_not_stop_the_launch(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    actions = m._make_actions(_context(monitor="true"))
+    (node,) = _monitor_nodes(actions)
+    assert node.node_package == "racer_tools"
+    assert not _remaps(node)  # publishes /pnp/monitor only
+    # the monitor's two actions come last: the node, then its exit handler
+    assert actions[-2] is node and isinstance(actions[-1], RegisterEventHandler)
+    on_exit = actions[-1].event_handler._OnActionEventBase__on_event
+    out = on_exit(types.SimpleNamespace(process_name="pnp_monitor_node-1", returncode=1), None)
+    assert len(out) == 1 and not any(isinstance(x, EmitEvent) for x in out)
+    text = "".join(getattr(t, "text", str(t)) for t in out[0].msg)
+    assert "pnp monitor" in text and "driver keeps running" in text
+    assert not _monitor_nodes(m._make_actions(_context(monitor="false")))
+
+
+def test_monitor_refuses_a_bad_value(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    with pytest.raises(RuntimeError, match="monitor must be true or false"):
+        m._make_actions(_context(monitor="yes"))

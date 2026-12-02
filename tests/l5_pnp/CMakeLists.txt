@@ -21,6 +21,13 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_prototype_profile test_prototype_profile.py
     TIMEOUT 900
   )
+  # The lean profile (PLAN_PNP P1: net perception, dyn-v0.1 with no learned switch, D v0, session
+  # 2 lap settings) end to end, the same scenario: 0 contacts, the nodes alive, the net
+  # publishing, the lap memory guiding. Bundles: fixtures/lean (dynamics), fixtures/prototype
+  # (the shared perception bundle).
+  ament_add_pytest_test(test_lean_profile test_lean_profile.py
+    TIMEOUT 900
+  )
 endif()
 
 ament_package()

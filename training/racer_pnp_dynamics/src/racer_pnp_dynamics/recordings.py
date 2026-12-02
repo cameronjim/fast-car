@@ -53,6 +53,9 @@ CURRENT_UNITS_BAGS = frozenset(
         # unchanged on main since 2026-11-13 (git log of config/vehicle_params.yaml), current units
         "2026-11-23T03-50-32_car_teleop",
         "2026-11-24T04-36-54_car_teleop",
+        # session 3 of 2026-11-30 (main bd9c405): vehicle_params 0.17.0, unchanged on main since
+        # 2026-11-13 (git log of config/vehicle_params.yaml), current units
+        "2026-12-01T05-50-01_car_teleop",
     }
 )
 LAST_OLD_UNITS_DATE = "2026-11-11"

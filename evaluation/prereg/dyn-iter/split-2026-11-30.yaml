@@ -1,0 +1,19 @@
+# Roles of the 2026-11-30 bag (session 3) for the second dynamics iteration
+# (training/racer_pnp_dynamics iter2_roles.py). Committed before any fit or score.
+kind: development split and held-out H3 (unregistered, owner decision 45)
+rule: {min_run_s: 15.0, min_wheel_m: 1.0, h3_share: 0.4, guard_s: 2.0, val_share: 0.15, h3_min_cap_mps: 1.25}
+bags:
+  2026-12-01T05-50-01_car_teleop:
+    first_scan_log_time_s: 1796104205.564993
+    parts:
+      - {run: R0, role: train, t_from_s: 240.327, t_to_s: 323.035}
+      - {run: R0, role: val, t_from_s: 323.035, t_to_s: 337.631}
+      - {run: R1, role: train, t_from_s: 537.328, t_to_s: 600.951}
+      - {run: R1, role: val, t_from_s: 600.951, t_to_s: 612.178}
+      - {run: R1, role: h3, t_from_s: 614.178, t_to_s: 665.412}
+      - {run: R2, role: train, t_from_s: 850.413, t_to_s: 902.718}
+      - {run: R2, role: val, t_from_s: 902.718, t_to_s: 911.948}
+      - {run: R2, role: h3, t_from_s: 913.948, t_to_s: 956.306}
+      - {run: R3, role: train, t_from_s: 1065.697, t_to_s: 1132.097}
+      - {run: R3, role: val, t_from_s: 1132.097, t_to_s: 1143.815}
+      - {run: R3, role: h3, t_from_s: 1145.815, t_to_s: 1199.227}

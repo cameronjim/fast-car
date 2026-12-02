@@ -1,0 +1,158 @@
+{
+  "solve": {
+    "candidate_p50_ms": 1.16,
+    "reference_p50_ms": 1.852,
+    "note": "mppi_bench track c=1.0 solve p50, 512 samples, --fast-mlp --float32-mlp, ros-dev:ci arm64 on the Mac (colima), median of 5 interleaved rounds of 1000 solves"
+  },
+  "ratio_fast_f32": {
+    "multi_step_from_one_capped_wd1e-2_gs_yaw3_h8": 0.6263498920086392,
+    "multi_step_from_one_capped_wd1e-2_gs_h8": 0.6258099352051836,
+    "multi_step_from_one_capped_wd1e-2_gs_yaw2_h8": 0.6263498920086392,
+    "multi_step_from_one_capped_wd1e-2_gs_h16": 0.7678185745140388,
+    "multi_step_from_one_capped_wd1e-2_gs_yaw2_h16": 0.9470842332613391,
+    "dyn-v0.7p": 1.0,
+    "dyn-v0.10": 0.6857451403887689,
+    "dyn-v0.1": 0.31479481641468676
+  },
+  "ratio_note": "dyn-v0.1 has its residual off, so it runs without --fast-mlp --float32-mlp",
+  "p50_ms_rounds": {
+    "v07p": [
+      1.852,
+      2.081,
+      1.84,
+      1.845,
+      2.846
+    ],
+    "ship": [
+      1.156,
+      1.16,
+      1.158,
+      1.557,
+      1.651
+    ],
+    "gs_h8": [
+      1.155,
+      1.159,
+      1.161,
+      1.158,
+      1.523
+    ],
+    "yaw2_h8": [
+      1.564,
+      1.16,
+      1.159,
+      1.159,
+      1.507
+    ],
+    "gs_h16": [
+      1.826,
+      1.422,
+      1.417,
+      1.417,
+      1.777
+    ],
+    "yaw2_h16": [
+      1.758,
+      1.443,
+      1.42,
+      1.921,
+      1.754
+    ],
+    "v010": [
+      1.393,
+      1.16,
+      1.162,
+      1.877,
+      1.27
+    ],
+    "v01": [
+      0.59,
+      0.525,
+      0.535,
+      0.999,
+      0.583
+    ]
+  },
+  "p99_ms_rounds": {
+    "v07p": [
+      1.96,
+      2.379,
+      1.948,
+      1.919,
+      3.3
+    ],
+    "ship": [
+      1.237,
+      1.224,
+      1.22,
+      1.622,
+      1.865
+    ],
+    "gs_h8": [
+      1.218,
+      1.22,
+      1.228,
+      1.227,
+      1.717
+    ],
+    "yaw2_h8": [
+      4.698,
+      1.233,
+      1.214,
+      1.216,
+      1.748
+    ],
+    "gs_h16": [
+      2.148,
+      1.481,
+      1.481,
+      1.477,
+      2.035
+    ],
+    "yaw2_h16": [
+      1.967,
+      1.512,
+      1.481,
+      4.674,
+      1.955
+    ],
+    "v010": [
+      1.593,
+      1.223,
+      1.223,
+      5.244,
+      1.631
+    ],
+    "v01": [
+      0.744,
+      0.582,
+      0.602,
+      1.668,
+      0.73
+    ]
+  },
+  "p50_ms_median": {
+    "v07p": 1.852,
+    "ship": 1.16,
+    "gs_h8": 1.159,
+    "yaw2_h8": 1.16,
+    "gs_h16": 1.422,
+    "yaw2_h16": 1.754,
+    "v010": 1.27,
+    "v01": 0.583
+  },
+  "host_load": [
+    "0:08  up 13 days, 15:05, 2 users, load averages: 3.59 4.14 3.49",
+    "0:15  up 13 days, 15:12, 2 users, load averages: 9.04 7.76 5.43"
+  ],
+  "info_ratio_min_round": {
+    "multi_step_from_one_capped_wd1e-2_gs_yaw3_h8": 0.6282608695652173,
+    "multi_step_from_one_capped_wd1e-2_gs_h8": 0.6277173913043478,
+    "multi_step_from_one_capped_wd1e-2_gs_yaw2_h8": 0.629891304347826,
+    "multi_step_from_one_capped_wd1e-2_gs_h16": 0.7701086956521739,
+    "multi_step_from_one_capped_wd1e-2_gs_yaw2_h16": 0.7717391304347825,
+    "dyn-v0.10": 0.6304347826086956,
+    "dyn-v0.1": 0.28532608695652173
+  },
+  "info_note": "Host load rose to 9 during rounds 4 and 5 (other agents); the decision uses the median as the rule's solve file states; the minimum over rounds (unloaded floor) is information only"
+}

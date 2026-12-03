@@ -172,7 +172,7 @@ export function TuneTab() {
               <button onClick={() => setPnp(leanPatch(options))}>Lean (D v0)</button>
             </div>
           </div>
-          <div class="sub">Prototype (the car default): net perception, dyn-v0.7p with fast float32 MLP, D v1 K6 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, RT scheduling on, no reverse. Lean (the baseline): the same as profile:=lean, net perception v2, dyn-v0.1, no adaptation, D v0 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, no reverse. Keep the speed cap, owner on the kill switch.</div>
+          <div class="sub">Prototype (the car default): net perception, dyn-v0.11 with fast float32 MLP, D v1 K6 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, RT scheduling on, no reverse. Lean (the baseline): the same as profile:=lean, net perception v2, dyn-v0.1, no adaptation, D v0 on the camera source, the session 2 lap settings, lap 1 at 0.9, cap step 0.2, no reverse. Keep the speed cap, owner on the kill switch.</div>
           <NumRow
             label="Speed cap"
             unit="m/s"

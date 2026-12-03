@@ -95,11 +95,11 @@ export const DV1_VARIANTS = ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", 
  * K6 (decision 40) replaces K3s (0 TTC warnings on the prototype stack where K3s warned). Owner
  * decision 45 makes it the car default with RT scheduling on; PLAN_PNP P4 adds lap 1 at 0.9, cap
  * step 0.2, the float32 MLP and no automatic reverse. It runs under the speed cap with the owner on
- * the kill switch.
+ * the kill switch. PLAN_PNP2 P0 (owner decision 47): dyn-v0.11, the bundle that drove 2026-12-02.
  */
 export const PROTOTYPE = {
   perception: "trackperc-v2-2026-11-14",
-  dynamics: "dyn-v0.7p-2026-11-24",
+  dynamics: "dyn-v0.11-2026-12-01",
   v_max_mps: 1.3,
   v_lap1_mps: 0.9,
   v_cap_step_mps: 0.2,

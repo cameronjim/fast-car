@@ -39,6 +39,10 @@ from .runner import CmdResult, Runner
 
 log = logging.getLogger(__name__)
 
+#: PLAN_PNP2 P0: seconds after a pnp start before the host facts are taken (planner and safety
+#: node up, scheduling applied by rt_sched), and the file name in the bag folder.
+HOST_FACTS_DELAY_S = 15.0
+HOST_FACTS_FILE = "host_facts.json"
 SNAPSHOT_TTL_S = 2.0  # a status poll costs about five docker CLI calls; share them
 HEARTBEAT_UNIT = "racer-heartbeat.service"
 GROWTH_WINDOW_S = 30.0  # the bag growth rate is averaged over this long
@@ -584,6 +588,32 @@ class Controller:
             return None
         dirs = [p for p in self.s.bags.iterdir() if p.is_dir() and not p.is_symlink()]
         return max(dirs, key=lambda p: p.stat().st_mtime).name if dirs else None
+
+    def record_host_facts(self, rt_sched: str) -> str | None:
+        """PLAN_PNP2 P0: write the run's scheduling facts into the bag folder it is recording.
+
+        Runs tools/pnp_session/hostfacts.py with the host's python3 (standard library, read-only
+        commands: pgrep, chrt -p, ps, cat), on the host where the container's planner and safety
+        processes are visible. The session report reads <bag>/host_facts.json by default, so a run
+        started from the app can show it was really real-time. Returns the file written, or None.
+        Never raises: a missing fact is reported as `not recorded` by the report, never a pass."""
+        try:
+            name = self._recording_bag()
+            script = self.s.repo_dir / "tools" / "pnp_session" / "hostfacts.py"
+            if name is None or not script.is_file():
+                log.warning("host facts not recorded: no recording bag or no %s", script)
+                return None
+            out = self.s.bags / name / HOST_FACTS_FILE
+            res = self.runner.run(
+                ["python3", str(script), "--out", str(out), "--rt-sched", rt_sched], timeout=60
+            )
+            if not res.ok:
+                log.warning("host facts not recorded: %s", (res.stderr or res.stdout)[-300:])
+                return None
+            return str(out)
+        except Exception as exc:  # noqa: BLE001 - a background timer must not die loudly
+            log.warning("host facts not recorded: %s", exc)
+            return None
 
     def _bag_finalized(self, name: str | None) -> str:
         """After the stack stopped: did the recorder close that bag (metadata.yaml is written last)."""
@@ -1155,6 +1185,9 @@ class Controller:
                 self._kill_drive()
                 self._log(action, False, actor, "STOP ALL arrived while starting", params=params)
                 raise ActionError("STOP ALL arrived while the launch was starting: stopped it", 409)
+            if mode == "pnp":
+                rt = "on" if pnp_rt_sched is True else "off"
+                self._defer(HOST_FACTS_DELAY_S, lambda: self.record_host_facts(rt))
             self._log(
                 action,
                 True,

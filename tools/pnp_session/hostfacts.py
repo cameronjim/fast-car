@@ -214,3 +214,32 @@ def format_check(check: dict[str, Any]) -> str:
     lines = [f"{flag}Scheduling check (rt_sched {check['rt_sched']}): {check['verdict']}"]
     lines += [f"  - {p}" for p in check["problems"]]
     return "\n".join(lines) + "\n"
+
+
+# -- standalone entry (PLAN_PNP2 P0) ---------------------------------------------------------------
+#: The file the app agent writes into the bag folder of a pnp run, read by `session` by default.
+BAG_FILE = "host_facts.json"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python3 hostfacts.py --out <bag>/host_facts.json --rt-sched on|off`: the app agent runs
+    this on the Jetson host (where the container's processes are visible) a few seconds after it
+    starts a pnp run, so the session report can say whether the run was really real-time. Standard
+    library only (the host runs it with its own python3), read-only commands only."""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--out", required=True, help="JSON file to write")
+    parser.add_argument("--rt-sched", choices=["on", "off"], required=True)
+    args = parser.parse_args(argv)
+    facts = collect(default_runner)
+    facts["rt_sched"] = args.rt_sched
+    out = Path(args.out)
+    out.write_text(json.dumps(facts, indent=2, sort_keys=True) + "\n")
+    out.with_suffix(".txt").write_text(format_text(facts))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1441,7 +1441,7 @@ def test_profile_prototype_sets_the_learned_defaults() -> None:
     c = _declared_context("prototype").launch_configurations
     assert c["backend"] == "net"
     assert c["perception_bundle"].endswith("/trackperc-v2-2026-11-14")
-    assert c["dynamics_bundle"].endswith("/dyn-v0.7p-2026-11-24")
+    assert c["dynamics_bundle"].endswith("/dyn-v0.11-2026-12-01")
     assert c["dynamics_fast_mlp"] == "true"
     assert c["dynamics_adaptation"] == "false"
     assert c["dynamics_mlp_float32"] == "true"  # P4 / owner decision 45, with fast_mlp

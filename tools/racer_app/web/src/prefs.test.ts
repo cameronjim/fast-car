@@ -547,9 +547,9 @@ describe("prototype switches (owner decision 29)", () => {
   it("marks dyn-v0.9 (ground scale) as a candidate (Y1 and solve items failed)", () => {
     expect(bundleLabel("dyn-v0.9-2026-11-25")).toBe("dyn-v0.9-2026-11-25 (candidate)");
   });
-  it("marks dyn-v0.10 (8 wide, ground scale) as a candidate (Y1 item failed); the prototype keeps dyn-v0.7p", () => {
+  it("marks dyn-v0.10 (8 wide, ground scale) as a candidate (Y1 item failed); the prototype uses dyn-v0.11 (PLAN_PNP2 P0)", () => {
     expect(bundleLabel("dyn-v0.10-2026-11-25")).toBe("dyn-v0.10-2026-11-25 (candidate)");
-    expect(PROTOTYPE.dynamics).toBe("dyn-v0.7p-2026-11-24");
+    expect(PROTOTYPE.dynamics).toBe("dyn-v0.11-2026-12-01");
   });
 });
 

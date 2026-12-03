@@ -1,0 +1,41 @@
+bundle_schema_version: 1.2.0
+kind: dynamics
+model_id: dyn-v0.11-2026-12-01
+created_utc: '2026-12-02T07:17:31Z'
+git_sha: 07a472fb1c6576b206b22c870711d4f57c781316
+training_config_sha256: 06d07a0d5d6bb0dda3ce8b82638be9c344df821ae1558ead09a55e87949efb21
+vehicle_params: {schema_version: 0.17.0, sysid_session_id: none-preliminary}
+payload:
+- {file: residual_mlp.f32, sha256: 29917b9cd25ae9badc044754f6138436532718f0fcbd10a8aebd1ca645504be3}
+- {file: golden_rollouts.csv, sha256: 0d1814d0a85c470b0e41bd1eefbc52f35b207d7cbb7da23a1c0c05794f1c8348}
+io:
+  state: [x_m, y_m, yaw_rad, v_mps, delta_rad]
+  control: [speed_cmd_mps, steering_cmd_rad]
+  dt_s: 0.05
+  nominal: {speed_gain: 0.9482438088762631, speed_deadband_mps: 0.22, speed_tau_s: 0.22460632746810144,
+    accel_max_mps2: 2.0, decel_max_mps2: 0.6731081096112491, steer_gain_left: 0.9166243626015708,
+    steer_gain_right: 1.0114633713998802, steer_offset_rad: 0.015222998571431204,
+    steer_tau_s: 0.02787697420940658, command_delay_s: 0.0, understeer_s2_per_m2: 0.10938200992093731}
+  residual:
+    enabled: true
+    inputs: [v_mps, delta_rad, speed_cmd_mps, steering_cmd_rad]
+    outputs: [dv_dt_mps2, dyaw_dt_rad_per_s]
+    layers:
+    - [4, 8]
+    - [8, 8]
+    - [8, 2]
+    activation: tanh
+    input_mean: [0.75542549214149, -0.056271170369303423, 0.78991340398487, -0.05511979151181715]
+    input_std: [0.27707427026748943, 0.3800620952155372, 0.2852455262600561, 0.3942922734341584]
+    output_scale: [0.3795794945719358, 0.10337802114998385]
+    file: residual_mlp.f32
+    ground_scale: 0.897383610598031
+  validity: {v_min_mps: 0.0, v_max_mps: 1.3}
+  golden: golden_rollouts.csv
+data: ['train and validation: dyn-v0.7p-2026-11-24 development split train and validation
+    parts of 2026-11-15 and 2026-11-22, every part of the 2026-11-23 session bag 2026-11-24T04-36-54_car_teleop,
+    and the train and validation parts of the 2026-11-30 bag 2026-12-01T05-50-01_car_teleop
+    (evaluation/prereg/dyn-iter/split-2026-11-30.yaml)', 'held out: H3 (the last 40
+    percent of 2026-11-30 runs 2 to 4), truth T2']
+metrics: {rule: INSUFFICIENT, P1_ratio_vs_v07p_H3: 0.7468391893149373, Y1_ratio_vs_v07p_H3: 0.943394203000676,
+  C1_ratio_vs_v07p_H3: 0.7548971862242929, solve_ratio_vs_v07p_fast_f32: 0.6263498920086392}

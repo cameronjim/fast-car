@@ -2,7 +2,7 @@
 
 One short fixed scenario through tests/l5_reactive_bench/track_family_runner.py with
 `--pnp-profile prototype`, so every learned part runs as `pnp.launch.py profile:=prototype` starts
-it on the car: net perception (trackperc-v2), learned dynamics dyn-v0.7p with dynamics_fast_mlp
+it on the car: net perception (trackperc-v2), learned dynamics dyn-v0.11 with dynamics_fast_mlp
 and float32, no automatic reverse, D v1 variant K6, the session 2 lap settings (lap 1 cap 0.9,
 cap step 0.2, ceiling 1.3, length check 0.75 to 1.5). The camera lap source has no sim counterpart: the simulator's lap oracle stands in for it
 (tests/l5_reactive_bench/pnp_profile.py). The bundles are committed copies under
@@ -17,7 +17,7 @@ time each node gets /clock on its own, PR 268),
 
 Pass, never loosened to get green: 5 laps, 0 wall contacts, every driver node still running when
 the run ends, no ERROR / FATAL line in a driver node's log, both
-nets publishing (every LocalTrack from trackperc-v2 and planner status naming dyn-v0.7p and
+nets publishing (every LocalTrack from trackperc-v2 and planner status naming dyn-v0.11 and
 trackperc-v2, the perception status says backend net), the lap memory guiding (a station bound
 published after lap 1), the only publisher on /drive_raw is mppi_planner_node, the only publisher
 on /drive is safety_node, and no STATE_FAULT. Solve time, sample cuts, V and lap times go to the

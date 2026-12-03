@@ -71,7 +71,7 @@ Prototype switch (owner decision 29, default off):
 Prototype profile (owner decision 29, default none):
 
 * `profile:=prototype` turns every learned part on together as development runs: `backend:=net`
-  with trackperc-v2, dyn-v0.7p with `dynamics_fast_mlp:=true` (`dynamics_adaptation` stays false),
+  with trackperc-v2, dyn-v0.11 (PLAN_PNP2 P0) with `dynamics_fast_mlp:=true` (`dynamics_adaptation` stays false),
   `lap_mode:=v1` with `dv1_variant:=K6`, `lap_source:=camera` and the session 2 lap settings
   (`lap_rate_hz` 30, ratio 0.75 / 1.5, `v_max_mps` 1.3) and, PLAN_PNP P4 and owner decision 45,
   `v_lap1_mps` 0.9, `v_cap_step_mps` 0.2, `recovery_enabled:=false`, `reset_on_brake:=false` and
@@ -169,13 +169,15 @@ _RT_SCHED_FILE = Path(__file__).resolve().with_name("rt_sched.py")
 # kill switch; fallbacks dv1_variant:=K3s, then lap_mode:=v0. Owner decision 45 makes it the car default with rt_sched:=on
 # (rt_sched stays a launch argument, P1 design); PLAN_PNP P4 adds lap 1 at 0.9, step 0.2, no automatic reverse, no reset
 # on a brake and the float32 MLP (with dynamics_fast_mlp); P5 the counter's driving reference and expected-line window.
+# PLAN_PNP2 P0 (owner decision 47): dyn-v0.11 (4-8-8-2 residual, 6.8 ms at 512 samples on one Jetson core against
+# 12.9 ms for dyn-v0.7p), the bundle that drove the 40 clean laps of 2026-12-02; its own rule said INSUFFICIENT.
 PROFILE_NONE = "none"
 PROFILES: dict[str, dict[str, str]] = {
     PROFILE_NONE: {},
     "prototype": {
         "backend": "net",
         "perception_bundle": "/workspace/data/pnp/models/trackperc-v2-2026-11-14",
-        "dynamics_bundle": "/workspace/data/pnp/models/dyn-v0.7p-2026-11-24",
+        "dynamics_bundle": "/workspace/data/pnp/models/dyn-v0.11-2026-12-01",
         "dynamics_fast_mlp": "true",
         "dynamics_adaptation": "false",
         "lap_memory": "true",
@@ -1301,7 +1303,7 @@ def generate_launch_description() -> LaunchDescription:
                 choices=list(PROFILES),
                 description=(
                     "prototype: the defaults of every learned part together (net perception with "
-                    "trackperc-v2, dyn-v0.7p with dynamics_fast_mlp, lap_mode v1 K6 on the camera "
+                    "trackperc-v2, dyn-v0.11 with dynamics_fast_mlp, lap_mode v1 K6 on the camera "
                     "source, the session 2 lap settings, v_max_mps 1.3, lap 1 at 0.9, step 0.2, "
                     "no recovery, float32 MLP); the car default with rt_sched:=on (owner decision "
                     "45). lean: net perception trackperc-v2, dyn-v0.1, no adaptation, lap_mode v0 "

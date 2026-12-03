@@ -284,6 +284,7 @@ SolveReport Planner::solve_impl(const TickInput& in) {
     li.track.valid_count = track->valid_count;
     li.track.boundary_residual_m = track->boundary_residual_m;
     li.track.intrusion_fraction = track->intrusion_fraction;
+    li.track.learned_confidence = track->learned_confidence;
   }
   li.has_guidance = in.has_guidance;
   li.guidance_stamp_s = in.guidance_stamp_s;

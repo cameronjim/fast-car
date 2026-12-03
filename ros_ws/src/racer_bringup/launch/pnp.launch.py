@@ -67,6 +67,10 @@ Prototype switch (owner decision 29, default off):
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
   time on the Jetson is over budget. No effect on a bundle without a learned block. With false the
   planner gets no extra parameter and runs bit for bit as before. `profile:=prototype` sets true.
+* `learned_confidence` (default false, PLAN_PNP2 P8): the planner takes the minimum of its track
+  confidence ramps and the perception bundle's learned confidence (`LocalTrack.confidence`, NaN
+  for a bundle without a confidence table, which leaves the ramps alone). With false the planner
+  gets no extra parameter.
 * `solve_threads` (default 1, PLAN_PNP2 P3): threads the planner splits each solve's rollouts
   across, the solving thread included. Any count gives the same plan bit for bit. With 1 the
   planner gets no extra parameter. The prototype stays at 1 until the stand table of
@@ -408,6 +412,13 @@ def fast_mlp_parameters(enabled: bool) -> dict:
 
 
 MLP_FLOAT32_PARAM = "dynamics_mlp_float32"
+LEARNED_CONFIDENCE_ARG = "learned_confidence"
+LEARNED_CONFIDENCE_PARAM = "use_learned_confidence"
+
+
+def learned_confidence_parameters(enabled: bool) -> dict:
+    """PLAN_PNP2 P8: the planner parameter of the learned confidence, none when off."""
+    return {LEARNED_CONFIDENCE_PARAM: True} if enabled else {}
 
 
 def mlp_float32_parameters(enabled: bool) -> dict:
@@ -1108,6 +1119,8 @@ def _make_actions(context: LaunchContext) -> list:
     planner_params.update(fast_mlp_parameters(_bool(fast_mlp, FAST_MLP_PARAM)))
     mlp_float32 = LaunchConfiguration(MLP_FLOAT32_PARAM, default="false").perform(context).strip()
     planner_params.update(mlp_float32_parameters(_bool(mlp_float32, MLP_FLOAT32_PARAM)))
+    learned = LaunchConfiguration(LEARNED_CONFIDENCE_ARG, default="false").perform(context).strip()
+    planner_params.update(learned_confidence_parameters(_bool(learned, LEARNED_CONFIDENCE_ARG)))
     solve_threads = LaunchConfiguration(SOLVE_THREADS_PARAM, default="1").perform(context)
     planner_params.update(solve_threads_parameters(solve_threads))
     recovery = LaunchConfiguration(RECOVERY_PARAM, default="true").perform(context).strip()
@@ -1623,6 +1636,16 @@ def generate_launch_description() -> LaunchDescription:
                     "Threads the planner splits each solve's rollouts across, the solving thread "
                     "included (PLAN_PNP2 P3); the plan is the same bit for bit at any count. "
                     "1 (default): no extra parameter."
+                ),
+            ),
+            DeclareLaunchArgument(
+                LEARNED_CONFIDENCE_ARG,
+                default_value="false",
+                choices=["true", "false"],
+                description=(
+                    "PLAN_PNP2 P8: true, the planner's track confidence is the minimum of its "
+                    "ramps and the perception bundle's learned confidence (a bundle without a "
+                    "table leaves the ramps alone). false (default): no extra parameter."
                 ),
             ),
             DeclareLaunchArgument(

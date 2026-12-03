@@ -135,6 +135,7 @@ BINDING_NAMES = {
     4: "valid_count",
     5: "age",
     6: "rise",
+    7: "learned",
 }
 #: rcl_interfaces/Log levels.
 LOG_LEVELS = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}

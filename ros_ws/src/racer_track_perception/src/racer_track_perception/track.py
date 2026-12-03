@@ -39,6 +39,8 @@ class LocalTrackData:
     valid_count: int = 0
     boundary_residual_m: float = math.nan
     intrusion_fraction: float = math.nan
+    #: PLAN_PNP2 P8: the bundle's learned confidence of this track (NaN without a table).
+    confidence: float = math.nan
 
     def arrays_ok(self) -> bool:
         """The consumer's rule: every array has K entries and the first valid_count are finite."""

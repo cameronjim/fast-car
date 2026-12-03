@@ -23,6 +23,7 @@ import yaml
 
 from racer_track_perception import fuse, preprocess
 from racer_track_perception import track as tr
+from racer_track_perception.confidence import ConfidenceTable
 from racer_track_perception.errors import (
     BundleSchemaVersionMismatch,
     ChecksumMismatch,
@@ -74,6 +75,21 @@ class Bundle:
             return fuse.FuseConfig.from_dict(self.manifest["io"]["arch"].get("fuse"))
         except ValueError as exc:
             raise IoContractMismatch(str(exc)) from exc
+
+    @property
+    def confidence_table(self) -> ConfidenceTable | None:
+        """PLAN_PNP2 P8: the learned confidence table when the manifest declares io.confidence
+        (its file is a checksummed payload entry), else None."""
+        spec = self.manifest["io"].get("confidence")
+        if spec is None:
+            return None
+        name = str(spec["file"])
+        if name not in {entry["file"] for entry in self.manifest["payload"]}:
+            raise PayloadMissing(f"io.confidence file {name} is not listed in the manifest payload")
+        try:
+            return ConfidenceTable.from_dict(json.loads(self.payload_path(name).read_text()))
+        except (OSError, ValueError) as exc:
+            raise IoContractMismatch(f"io.confidence {name}: {exc}") from exc
 
     @property
     def weights_sha256(self) -> str:
@@ -248,4 +264,6 @@ def load_bundle(
             )
 
     _check_io(manifest["io"], live_vehicle_params)
-    return Bundle(path=root, manifest=manifest)
+    bundle = Bundle(path=root, manifest=manifest)
+    _ = bundle.confidence_table  # refuse a bad table at load, not at the first scan
+    return bundle

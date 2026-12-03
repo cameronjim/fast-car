@@ -151,6 +151,7 @@ def test_argument_defaults() -> None:
         "K4",
         "K5",
         "K6",
+        "K7",
     ]
     assert declared["lap_source"].choices == ["start_scan", "map_pose", "camera", "truth"]
 
@@ -1245,7 +1246,7 @@ def test_lap_memory_parameters_still_accept_truth_for_the_sim_runner(tmp_path) -
         assert params["lap_mode"] == "v1" and params["lap_source"] == source
 
 
-@pytest.mark.parametrize("variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6"])
+@pytest.mark.parametrize("variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6", "K7"])
 def test_lap_mode_v1_with_the_camera_launches_with_each_variant(
     monkeypatch, tmp_path, variant
 ) -> None:
@@ -1700,3 +1701,12 @@ def test_mppi_bench_maps_every_planner_parameter_of_every_dv1_variant() -> None:
     m = _module()
     for variant, (_lap, planner) in m.DV1_VARIANTS.items():
         assert set(planner) <= mapped, (variant, set(planner) - mapped)
+
+
+def test_k7_is_k6_with_the_margin_bound_only() -> None:
+    # PLAN_PNP2 P4
+    m = _module()
+    k6_lap, k6_planner = m.DV1_VARIANTS["K6"]
+    lap, planner = m.DV1_VARIANTS["K7"]
+    assert planner == k6_planner
+    assert lap == {**k6_lap, "bound_mode": "margin"}

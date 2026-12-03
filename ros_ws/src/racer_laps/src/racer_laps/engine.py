@@ -47,7 +47,12 @@ from racer_laps.gate import STANDSTILL_MPS, GateConfig, GateCrossing, StartScanG
 from racer_laps.lap_detector import LapDetector
 from racer_laps.lap_record import STATE_DRIVING, LapRecord, LapRecorder
 from racer_laps.safe_set import SafeSet
-from racer_laps.station_set import VALUE_PROFILE_MODES, ZONE_FLOOR_MODES, StationSet
+from racer_laps.station_set import (
+    BOUND_MODES,
+    VALUE_PROFILE_MODES,
+    ZONE_FLOOR_MODES,
+    StationSet,
+)
 
 #: racer_msgs/SafetyEvent constants.
 SEVERITY_BRAKE = 2
@@ -127,6 +132,20 @@ class LapConfig:
     #: caution zone held for this many laps (0: off, the behaviour before it). It stops the
     #: bound rising where the car already reached the gate's warning band (D v1).
     ttc_warning_zone_laps: int = 0
+    #: PLAN_PNP2 P4 (K7): `achieved` (the bound is the best speed driven + explore_dv_mps) or
+    #: `margin` (a per-station bound moved by each lap's margin score; see station_set.py).
+    bound_mode: str = "achieved"
+    #: K7 step up per lap where the margins are healthy, and step down where they are not or a
+    #: caution zone was made (estimated, PLAN_PNP2 P4).
+    margin_step_up_mps: float = 0.10
+    margin_step_down_mps: float = 0.15
+    #: K7 backward pass: the deceleration a step down may ask of the planner (estimated; replace it
+    #: with the coast-down measured from /odom/wheel before a car session).
+    margin_a_coast_mps2: float = 1.0
+    #: K7 margin references: the planner's soft clearance (d_soft_base_m) and lateral acceleration
+    #: (a_lat_max_mps2) defaults.
+    margin_clearance_ref_m: float = 0.15
+    margin_a_lat_mps2: float = 2.0
 
     def __post_init__(self) -> None:
         if self.lap_source not in LAP_SOURCES:
@@ -148,6 +167,18 @@ class LapConfig:
             raise ValueError(f"value_profile_mode must be one of {VALUE_PROFILE_MODES}")
         if self.zone_floor_mode not in ZONE_FLOOR_MODES:
             raise ValueError(f"zone_floor_mode must be one of {ZONE_FLOOR_MODES}")
+        if self.bound_mode not in BOUND_MODES:
+            raise ValueError(f"bound_mode must be one of {BOUND_MODES}")
+        for name in (
+            "margin_step_up_mps",
+            "margin_step_down_mps",
+            "margin_a_coast_mps2",
+            "margin_clearance_ref_m",
+            "margin_a_lat_mps2",
+        ):
+            x = getattr(self, name)
+            if not (math.isfinite(x) and x > 0.0):
+                raise ValueError(f"{name} must be finite and positive, got {x}")
         if self.ttc_warning_zone_laps < 0:
             raise ValueError("ttc_warning_zone_laps must not be negative")
         if not (
@@ -233,7 +264,10 @@ class LapMemory:
             zone_merge=cfg.zone_merge,
             value_profile_mode=cfg.value_profile_mode,
             zone_floor_mode=cfg.zone_floor_mode,
+            bound_mode=cfg.bound_mode,
         )
+        #: K7: the stations (this lap's wheel distance) of the caution zones made on the lap.
+        self._lap_cautions: list[float] = []
         #: reset_on_change: every reset as (lap in progress, reason), and the trigger streaks.
         self.resets: list[tuple[int, str]] = []
         self._length_out_streak = 0
@@ -505,6 +539,7 @@ class LapMemory:
 
     def _begin_lap(self, t_s: float) -> None:
         self._recorder = LapRecorder(self.cfg.min_clearance_clean_m)
+        self._lap_cautions = []
         self._cap_this_lap = self._driven_cap()
         self._lap_t0 = t_s
         self._recent.clear()
@@ -523,6 +558,7 @@ class LapMemory:
         if not math.isfinite(speed):
             return
         self._zone_count += 1
+        self._lap_cautions.append(float(s))
         if self.station_set.add_zone(s, speed, self.lap_in_progress, reason, hold_laps) is None:
             self._pending_zones.append((s, speed, reason))
 
@@ -589,6 +625,7 @@ class LapMemory:
                 self.reset(why, lap=crossing.lap_index)
                 next_cap = self.schedule.cap_mps
                 stored, reason = False, "reset"
+        self._update_margin_bound(crossing, record, stored)
         self.station_set.expire_zones(crossing.lap_index + 1)
         if self.cfg.bound_hold_after_doubtful:
             self._bound_hold = (self._bound_bins, self._bound_cap_only) if crossing.missed else None
@@ -624,6 +661,42 @@ class LapMemory:
             line_source=crossing.line_source,
             store_reason=reason,
             coverage=coverage,
+        )
+
+    def _update_margin_bound(self, crossing: GateCrossing, record: LapRecord, stored: bool) -> None:
+        """K7 (PLAN_PNP2 P4): move the per-station bound with this lap's margins and caution
+        zones. A doubtful closure moves nothing (its stations are not trusted)."""
+        cautions, self._lap_cautions = self._lap_cautions, []
+        ss = self.station_set
+        if self.cfg.bound_mode != "margin" or crossing.missed or not math.isfinite(ss.l_ref_m):
+            return
+        if not (crossing.length_m > 0.0):
+            return
+        scale = ss.l_ref_m / crossing.length_m
+        wheelbase = self.cfg.gate.wheelbase_m if self.cfg.gate is not None else math.inf
+        g = ss.margin_score(
+            record.station_m,
+            crossing.length_m,
+            record.plan_clearance_m,
+            record.wheel_speed_mps,
+            record.cmd_steering_rad,
+            wheelbase,
+            self.cfg.margin_clearance_ref_m,
+            self.cfg.margin_a_lat_mps2,
+        )
+        caution = np.zeros(g.shape, dtype=bool)
+        for c in cautions:
+            caution |= ss.stations_before(c * scale, self.cfg.caution_before_m)
+        ss.update_margin_bound(
+            crossing.lap_index,
+            g,
+            caution,
+            stored,
+            self._cap_this_lap,
+            self.cfg.v_cap_ceiling_mps,
+            self.cfg.margin_step_up_mps,
+            self.cfg.margin_step_down_mps,
+            self.cfg.margin_a_coast_mps2,
         )
 
     def _holds_cap(self, crossing: GateCrossing, record: LapRecord) -> bool:
@@ -973,6 +1046,23 @@ class LapMemory:
             out["not_stored"] = [
                 {"lap": lap, "reason": why} for lap, ok, why, _ in clean if not ok
             ][-10:]
+            if self.cfg.bound_mode == "margin":
+                # PLAN_PNP2 P4 (K7): the bound's range and what the last laps did to it
+                b = self.station_set.margin_bound
+                out["bound_mode"] = "margin"
+                out["margin_bound_min"] = float(b.min()) if b.size else math.nan
+                out["margin_bound_max"] = float(b.max()) if b.size else math.nan
+                out["margin_steps"] = [
+                    {
+                        "lap": m.lap_index,
+                        "up": m.up,
+                        "hold": m.hold,
+                        "down": m.down,
+                        "caution": m.caution,
+                        "g_max": m.g_max,
+                    }
+                    for m in self.station_set.margin_log[-10:]
+                ]
             if self.cfg.reset_on_change:
                 out["resets"] = [{"lap": lap, "reason": why} for lap, why in self.resets]
         return out

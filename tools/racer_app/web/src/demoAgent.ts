@@ -46,6 +46,7 @@ export class DemoCar {
   recorderUp = false;
   closing = false;
   cameras = false;
+  marks = 0;
   /** The running camera container's record_streams (what the real agent reads back). */
   camerasRecord = true;
   perception = false;
@@ -437,6 +438,11 @@ export class DemoCar {
         return ok("reclaimed 1.2GB of images, 640MB of build cache", {
           output: "$ docker image prune -f\nDeleted Images:\nsha256:3f1c...\n\nTotal reclaimed space: 1.2GB\n\n$ docker builder prune -f\nTotal reclaimed space: 640MB",
         });
+      case "/api/drive/mark":
+        await f(150);
+        this.marks += 1;
+        this.addLog("drive.mark", true, `mark ${this.marks}: ${String(body.note ?? "")}`);
+        return ok(`mark ${this.marks} recorded`, { marks: this.marks });
       case "/api/cameras/stop":
         await f(900);
         this.cameras = false;

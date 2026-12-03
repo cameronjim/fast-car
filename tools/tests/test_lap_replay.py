@@ -1055,3 +1055,78 @@ def test_the_report_marks_odometry_anchored_laps():
     text = lap_replay.format_report(result, "src", [], 1.0, planner_t=2.0)
     assert "t_planner_s  anchor" in text and "odometry" in text
     assert "laps counted: 2 (1 odometry-anchored: missed crossings)" in text
+
+
+# ---------------------------------------------------- PLAN_PNP2 P10: the learned similarity A/B
+
+
+def _descriptor(tmp_path):
+    import hashlib
+
+    from racer_perception import lap_descriptor as ld
+
+    rng = np.random.default_rng(0)
+    np.savez(
+        tmp_path / "weights.npz",
+        **{k: rng.normal(0.0, 0.3, size=s).astype(np.float32) for k, s in ld.SHAPES.items()},
+    )
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "descriptor_schema_version": ld.SCHEMA_VERSION,
+                "kind": ld.KIND,
+                "model_id": "lapdesc-replay-test",
+                "input": {"width": ld.WIDTH, "height": ld.HEIGHT, "blur": True},
+                "channels": list(ld.CHANNELS),
+                "embedding": ld.EMBEDDING,
+                "thresholds": {
+                    "similarity_threshold": 0.999,
+                    "rearm_threshold": 0.99,
+                    "window_floor": 0.9,
+                },
+                "payload": [
+                    {
+                        "file": "weights.npz",
+                        "sha256": hashlib.sha256(
+                            (tmp_path / "weights.npz").read_bytes()
+                        ).hexdigest(),
+                    }
+                ],
+            }
+        )
+    )
+    return ld.load_descriptor(tmp_path), tmp_path
+
+
+def test_replay_with_a_descriptor_is_a_counter_on_the_embeddings(tmp_path):
+    from racer_perception.lap_counter import LapCounter, make_signature
+    from racer_perception.lap_descriptor import shadow_config
+
+    desc, _ = _descriptor(tmp_path)
+    cfg = shadow_config(FAST, desc)
+    msgs = drive(2.3)
+    result = replay(msgs, cfg, rate_hz=0.0, decode=raw_decode, keep_frames=True, descriptor=desc)
+    manual = LapCounter(cfg)
+    events = []
+    for m in msgs:
+        if m.kind == "odom":
+            manual.update_odom(m.t, *m.data)
+        elif m.kind == "yaw":
+            manual.update_yaw_rate(m.t, m.data)
+        else:
+            waiting = manual.state == "waiting"
+            gray = raw_decode(m.data, 4)
+            sig = make_signature(gray, cfg, cfg.min_reference_std if waiting else 0.0)
+            e = manual.update_signature(m.t, desc.embed(sig))
+            events += [e] if e else []
+    assert [e.crossing_time_s for e in result.events] == [e.crossing_time_s for e in events]
+    assert len(result.events) >= 1
+    assert all(f.signature is None or f.signature.shape == (16,) for f in result.frames)
+
+
+def test_the_learned_selector_needs_a_bundle_and_a_bundle_needs_the_selector(tmp_path):
+    _, bundle = _descriptor(tmp_path)
+    with pytest.raises(SystemExit, match="needs --descriptor-bundle"):
+        lap_replay.main(["--thumbs", str(tmp_path / "t.npz"), "--similarity", "learned"])
+    with pytest.raises(SystemExit, match="needs --similarity learned"):
+        lap_replay.main(["--thumbs", str(tmp_path / "t.npz"), "--descriptor-bundle", str(bundle)])

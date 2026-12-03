@@ -476,6 +476,20 @@ def test_driving_reference_on_passes_the_switch_and_the_ratio_to_the_counter() -
     assert args == {"rate_hz": "30.0", "driving_reference": "true", "lap_gate_ratio": "0.8"}
 
 
+def test_lap_descriptor_bundle_is_passed_to_the_counter_only_when_named() -> None:
+    # PLAN_PNP2 P10: the learned lap descriptor runs in shadow inside the counter this launch
+    # starts; empty passes nothing, so the counter is the registered one.
+    m = _module()
+    assert "descriptor_bundle" not in _counter_include_args(m, descriptor_bundle="")
+    args = _counter_include_args(m, descriptor_bundle="/models/lapdesc-v1")
+    assert args == {"rate_hz": "30.0", "descriptor_bundle": "/models/lapdesc-v1"}
+
+
+def test_lap_descriptor_bundle_launch_arg_defaults_empty() -> None:
+    c = _declared_context("none").launch_configurations
+    assert c[_module().LAP_DESCRIPTOR_ARG] == ""
+
+
 def test_driving_reference_launch_args_default_off_and_bad_values_are_refused(monkeypatch) -> None:
     m = _module()
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
@@ -1599,9 +1613,12 @@ def test_profile_counter_include_gets_the_driving_reference(monkeypatch, tmp_pat
     seen = {}
     real = m.lap_counter_actions
 
-    def spy(require, rate_hz=15.0, driving_reference=False, lap_gate_ratio=0.85):
+    def spy(
+        require, rate_hz=15.0, driving_reference=False, lap_gate_ratio=0.85, descriptor_bundle=""
+    ):
         seen.update(rate_hz=rate_hz, driving_reference=driving_reference, ratio=lap_gate_ratio)
-        return real(require, rate_hz, driving_reference, lap_gate_ratio)
+        assert descriptor_bundle == ""  # PLAN_PNP2 P10: no profile names a descriptor
+        return real(require, rate_hz, driving_reference, lap_gate_ratio, descriptor_bundle)
 
     monkeypatch.setattr(m, "lap_counter_actions", spy)
     context = _declared_context(

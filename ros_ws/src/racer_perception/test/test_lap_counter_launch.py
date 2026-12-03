@@ -109,3 +109,9 @@ def test_cameras_launch_lap_defaults_equal_lapconfig_defaults():
 def test_launch_rate_default_is_the_node_default_15_and_not_the_session_value():
     defaults = _defaults(_load(_LAUNCH).generate_launch_description().entities)
     assert float(defaults["rate_hz"]) == 15.0  # the session passes 30 (pnp/cameras lap_rate_hz)
+
+
+def test_launch_descriptor_bundle_defaults_empty_so_no_shadow_runs():
+    # PLAN_PNP2 P10: the learned descriptor runs in shadow only when a bundle is named
+    defaults = _defaults(_load(_LAUNCH).generate_launch_description().entities)
+    assert defaults["descriptor_bundle"] == ""

@@ -402,3 +402,71 @@ def test_a_window_with_no_crossing_publishes_an_odometry_anchored_lap(make_harne
 def test_a_gate_ratio_outside_zero_to_one_is_a_hard_refusal(make_harness):
     with pytest.raises((ValueError, Exception)):
         make_harness(167, lap_gate_ratio=1.5)
+
+
+# ---------------------------------------------------------------- PLAN_PNP2 P10: shadow descriptor
+
+
+def _descriptor_bundle(path, sha_ok: bool = True):
+    import hashlib
+
+    from racer_perception import lap_descriptor as ld
+
+    path.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    np.savez(
+        path / "weights.npz",
+        **{k: rng.normal(0.0, 0.3, size=s).astype(np.float32) for k, s in ld.SHAPES.items()},
+    )
+    sha = hashlib.sha256((path / "weights.npz").read_bytes()).hexdigest() if sha_ok else "0" * 64
+    manifest = {
+        "descriptor_schema_version": ld.SCHEMA_VERSION,
+        "kind": ld.KIND,
+        "model_id": "lapdesc-node-test",
+        "input": {"width": ld.WIDTH, "height": ld.HEIGHT, "blur": True},
+        "channels": list(ld.CHANNELS),
+        "embedding": ld.EMBEDDING,
+        "thresholds": {"similarity_threshold": 0.999, "rearm_threshold": 0.99, "window_floor": 0.9},
+        "payload": [{"file": "weights.npz", "sha256": sha}],
+    }
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    return str(path)
+
+
+def test_a_descriptor_bundle_that_does_not_load_is_a_refusal(make_harness, tmp_path):
+    from racer_perception.lap_descriptor import DescriptorRefused
+
+    with pytest.raises(DescriptorRefused, match="sha256"):
+        make_harness(169, descriptor_bundle=_descriptor_bundle(tmp_path / "b", sha_ok=False))
+
+
+def test_the_shadow_descriptor_publishes_apart_and_leaves_the_live_count_alone(
+    make_harness, tmp_path
+):
+    h = make_harness(170, **_NO_GATES, descriptor_bundle=_descriptor_bundle(tmp_path / "b"))
+    shadow: list[dict] = []
+    h.helper.create_subscription(
+        String, "/lap/shadow/event", lambda m: shadow.append(json.loads(m.data)), _RELIABLE
+    )
+    assert h.connected()
+    assert h.spin_until(lambda: h.node._shadow_pub.get_subscription_count() > 0)
+    _one_lap(h)
+    assert h.spin_until(lambda: len(shadow) >= 1)
+    assert shadow[0]["lap"] == 1 and shadow[0]["model_id"] == "lapdesc-node-test"
+    assert len(h.events) == 1 and "model_id" not in h.events[0]
+    assert h.spin_until(lambda: h.statuses and "shadow" in h.statuses[-1])
+    s = h.statuses[-1]["shadow"]
+    assert s["model_id"] == "lapdesc-node-test" and s["laps"] == 1
+    assert h.statuses[-1]["laps"] == 1
+
+
+def test_without_a_bundle_there_is_no_shadow_topic_or_status_block(make_harness):
+    h = make_harness(171, **_NO_GATES)
+    assert h.connected()
+    assert h.spin_until(lambda: len(h.statuses) >= 1)
+    assert "shadow" not in h.statuses[-1]
+    published = {
+        name
+        for name, _types in h.helper.get_publisher_names_and_types_by_node("lap_counter_node", "/")
+    }
+    assert "/lap/shadow/event" not in published

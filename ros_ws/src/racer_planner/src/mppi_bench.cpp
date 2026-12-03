@@ -10,6 +10,17 @@
 // --background-threads N (or --background-load: one per CPU) runs busy threads for the length of
 // the run, to measure the solve with
 // the rest of the stack competing for cores.
+// PLAN_PNP2 P2, to measure what the car does:
+// --period-ms P releases one solve every P ms at absolute times (the planner's 50 Hz timer is 20),
+//   instead of back to back; a solve that runs past the next release skips it, counted as missed.
+// --pin CPU pins the bench thread to one CPU (Linux).
+// --mppi-param KEY=VALUE sets one MppiParams field by its planner node parameter name, so the
+//   bench can run the profile the car runs (tools/jetson_load_bench.sh --k6 passes the D v1 K6
+//   planner parameters from pnp.launch.py); an unknown key is refused.
+// --scenes lap runs only the scenes with the gate and the lap profile (what K6 drives).
+// --report-json FILE writes every scene's numbers, the over-budget counts and the missed releases.
+// Every scene prints how many solves passed 12 ms (the p99 aim) and 15 ms (where samples halve);
+// --max-over-15 N also fails the run (exit 1) when a scene has more than N solves over 15 ms.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,10 +28,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
+
+#include "bench_pacer.hpp"
 #include "binding_geometry.hpp"
 #include "gate_binding.hpp"
 #include "racer_planner/bundle_loader.hpp"
@@ -40,25 +58,140 @@ void usage() {
                "usage: mppi_bench --bundle DIR [--samples 512] [--solves 2000] [--horizon 30]\n"
                "                  [--speed 0.6] [--budget-ms 12] [--field-budget-ms 3]\n"
                "                  [--background-threads 0 | --background-load] [--fast-mlp] "
-               "[--float32-mlp]\n");
+               "[--float32-mlp]\n"
+               "                  [--period-ms 0] [--pin CPU] [--mppi-param KEY=VALUE ...]\n"
+               "                  [--scenes all|lap] [--report-json FILE] [--max-over-15 N]\n");
 }
 
+//: The p99 aim and the solve time at which the planner halves its samples (PLAN_PNP2 P2).
+constexpr double kAimMs = 12.0;
+constexpr double kHalveMs = 15.0;
+
 struct Stats {
-  double p50, p90, p99, max;
+  double p50 = 0.0, p90 = 0.0, p99 = 0.0, max = 0.0;
+  int n = 0, over_aim = 0, over_halve = 0;
+  std::int64_t missed = 0;  // releases missed (paced runs only)
 };
 
 Stats stats_of(std::vector<double>& ms) {
+  Stats s;
+  s.n = static_cast<int>(ms.size());
+  for (double x : ms) {
+    s.over_aim += x > kAimMs ? 1 : 0;
+    s.over_halve += x > kHalveMs ? 1 : 0;
+  }
   std::sort(ms.begin(), ms.end());
   auto pct = [&](double q) {
     return ms[std::min(ms.size() - 1,
                        static_cast<std::size_t>(q * static_cast<double>(ms.size())))];
   };
-  return Stats{pct(0.5), pct(0.9), pct(0.99), ms.back()};
+  s.p50 = pct(0.5);
+  s.p90 = pct(0.9);
+  s.p99 = pct(0.99);
+  s.max = ms.back();
+  return s;
 }
 
 void print_stats(const char* what, const Stats& s, double budget_ms) {
   std::printf("%s solve ms: p50 %.3f  p90 %.3f  p99 %.3f  max %.3f  (budget p99 %.1f)\n", what,
               s.p50, s.p90, s.p99, s.max, budget_ms);
+  std::printf("  over %.0f ms: %d  over %.0f ms: %d  of %d  missed releases: %lld\n", kAimMs,
+              s.over_aim, kHalveMs, s.over_halve, s.n, static_cast<long long>(s.missed));
+}
+
+std::int64_t now_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Sleep until an absolute steady-clock time (CLOCK_MONOTONIC with TIMER_ABSTIME on Linux, so a
+// release never drifts by the sleep's own latency).
+void sleep_until_ns(std::int64_t t_ns) {
+#ifdef __linux__
+  timespec ts{};
+  ts.tv_sec = static_cast<time_t>(t_ns / 1'000'000'000);
+  ts.tv_nsec = static_cast<long>(t_ns % 1'000'000'000);
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) != 0) {
+  }
+#else
+  std::this_thread::sleep_until(
+      std::chrono::steady_clock::time_point(std::chrono::nanoseconds(t_ns)));
+#endif
+}
+
+bool parse_bool(const std::string& v, bool* out) {
+  if (v == "true" || v == "True" || v == "1") {
+    *out = true;
+    return true;
+  }
+  if (v == "false" || v == "False" || v == "0") {
+    *out = false;
+    return true;
+  }
+  return false;
+}
+
+// One planner node parameter onto MppiParams; false (with why) for an unknown key or a bad value.
+bool apply_mppi_param(const std::string& kv, MppiParams* mp, std::string* why) {
+  const auto eq = kv.find('=');
+  if (eq == std::string::npos || eq == 0) {
+    *why = "--mppi-param needs KEY=VALUE, got '" + kv + "'";
+    return false;
+  }
+  const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+  char* end = nullptr;
+  const double d = std::strtod(v.c_str(), &end);
+  const bool num = end != v.c_str() && *end == '\0' && std::isfinite(d);
+  auto bad = [&] {
+    *why = "--mppi-param " + k + ": bad value '" + v + "'";
+    return false;
+  };
+  if (k == "w_gate" || k == "gate_ttc_margin" || k == "gate_clear_margin" ||
+      k == "w_gate_barrier" || k == "gate_barrier_margin" || k == "lap_value_gain") {
+    if (!num) return bad();
+    (k == "w_gate"                ? mp->w_gate
+     : k == "gate_ttc_margin"     ? mp->gate_ttc_margin
+     : k == "gate_clear_margin"   ? mp->gate_clear_margin
+     : k == "w_gate_barrier"      ? mp->w_gate_barrier
+     : k == "gate_barrier_margin" ? mp->gate_barrier_margin
+                                  : mp->lap_value_gain) = d;
+  } else if (k == "gate_barrier_steps") {
+    if (!num || d != std::floor(d) || d < 0) return bad();
+    mp->gate_barrier_steps = static_cast<int>(d);
+  } else if (k == "gate_barrier_predicted") {
+    if (!parse_bool(v, &mp->gate_barrier_predicted)) return bad();
+  } else if (k == "lap_reward_mode") {
+    if (v == "replace")
+      mp->lap_reward_mode = MppiParams::LapRewardMode::kReplace;
+    else if (v == "keep_progress")
+      mp->lap_reward_mode = MppiParams::LapRewardMode::kKeepProgress;
+    else
+      return bad();
+  } else if (k == "lap_station_mode") {
+    if (v == "path")
+      mp->lap_station_mode = MppiParams::LapStationMode::kPath;
+    else if (v == "track")
+      mp->lap_station_mode = MppiParams::LapStationMode::kTrack;
+    else
+      return bad();
+  } else {
+    *why = "--mppi-param: unknown key '" + k +
+           "' (the bench sets only the planner parameters it maps)";
+    return false;
+  }
+  return true;
+}
+
+void json_stats(std::FILE* f, const char* name, const Stats& s, bool last) {
+  std::string n(name);
+  while (!n.empty() && n.back() == ' ') n.pop_back();
+  std::fprintf(f,
+               "    {\"scene\": \"%s\", \"n\": %d, \"p50_ms\": %.4f, \"p90_ms\": %.4f, "
+               "\"p99_ms\": %.4f, \"max_ms\": %.4f, \"over_12_ms\": %d, \"over_15_ms\": %d, "
+               "\"missed_releases\": %lld}%s\n",
+               n.c_str(), s.n, s.p50, s.p90, s.p99, s.max, s.over_aim, s.over_halve,
+               static_cast<long long>(s.missed), last ? "" : ",");
 }
 }  // namespace
 
@@ -66,7 +199,11 @@ int main(int argc, char** argv) {
   std::string bundle;
   int samples = 512, solves = 2000, horizon = 30, background_threads = 0;
   bool fast_mlp = false, float32_mlp = false;
-  double speed = 0.6, budget_ms = 12.0, field_budget_ms = 3.0;
+  double speed = 0.6, budget_ms = 12.0, field_budget_ms = 3.0, period_ms = 0.0;
+  int pin_cpu = -1, max_over_halve = -1;
+  bool lap_scenes_only = false;
+  std::string report_json;
+  std::vector<std::string> mppi_kv;
   for (int i = 1; i < argc; ++i) {
     auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
     if (!std::strcmp(argv[i], "--bundle"))
@@ -91,17 +228,58 @@ int main(int argc, char** argv) {
       fast_mlp = true;
     else if (!std::strcmp(argv[i], "--float32-mlp"))
       float32_mlp = true;
-    else {
+    else if (!std::strcmp(argv[i], "--period-ms"))
+      period_ms = std::atof(next());
+    else if (!std::strcmp(argv[i], "--pin"))
+      pin_cpu = std::atoi(next());
+    else if (!std::strcmp(argv[i], "--mppi-param"))
+      mppi_kv.emplace_back(next());
+    else if (!std::strcmp(argv[i], "--max-over-15"))
+      max_over_halve = std::atoi(next());
+    else if (!std::strcmp(argv[i], "--report-json"))
+      report_json = next();
+    else if (!std::strcmp(argv[i], "--scenes")) {
+      const std::string v = next();
+      if (v == "lap")
+        lap_scenes_only = true;
+      else if (v != "all") {
+        usage();
+        return 2;
+      }
+    } else {
       usage();
       return 2;
     }
   }
   if (bundle.empty() || solves < 1 || background_threads < 0 || background_threads > 256 ||
-      samples < kMinSamples || samples > kMaxSamples) {
+      samples < kMinSamples || samples > kMaxSamples || !(period_ms >= 0.0) || period_ms > 1000.0 ||
+      pin_cpu < -1 || max_over_halve < -1) {
     usage();
     return 2;
   }
   std::string why;
+  MppiParams overrides;  // the --mppi-param fields, over the MppiParams defaults
+  for (const auto& kv : mppi_kv) {
+    if (!apply_mppi_param(kv, &overrides, &why)) {
+      std::fprintf(stderr, "mppi_bench: %s\n", why.c_str());
+      return 2;
+    }
+  }
+  if (pin_cpu >= 0) {
+#ifdef __linux__
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(pin_cpu, &set);
+    if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
+      std::fprintf(stderr, "mppi_bench: cannot pin to CPU %d\n", pin_cpu);
+      return 2;
+    }
+#else
+    std::fprintf(stderr, "mppi_bench: --pin needs Linux\n");
+    return 2;
+#endif
+  }
+  const std::int64_t period_ns = static_cast<std::int64_t>(period_ms * 1e6);
   const auto geometry = geometry_from_binding(VEHICLE_PARAMS, &why);
   if (!geometry) {
     std::fprintf(stderr, "mppi_bench: %s\n", why.c_str());
@@ -213,6 +391,30 @@ int main(int argc, char** argv) {
           : "none");
   std::printf("mppi_bench: golden rollouts max abs error %.3e\n",
               loaded.bundle->golden_max_abs_error);
+  std::printf("mppi_bench: period %s, pin %s, mppi params %zu, scenes %s\n",
+              period_ns > 0 ? (std::to_string(period_ms) + " ms").c_str() : "none (back to back)",
+              pin_cpu >= 0 ? std::to_string(pin_cpu).c_str() : "none", mppi_kv.size(),
+              lap_scenes_only ? "lap" : "all");
+  for (const auto& kv : mppi_kv) std::printf("mppi_bench: mppi param %s\n", kv.c_str());
+  // Run `n` solves through `solve_once`, paced when --period-ms is set; the first `warm` are not
+  // measured. Returns false when a solve gave a non-finite command.
+  auto run_solves = [&](int n, int warm, auto&& solve_once, std::vector<double>* ms,
+                        std::int64_t* missed) {
+    BenchPacer pacer(now_ns() + (period_ns > 0 ? period_ns : 0), period_ns > 0 ? period_ns : 1);
+    for (int i = 0; i < n; ++i) {
+      if (period_ns > 0) sleep_until_ns(pacer.next_release_ns());
+      const std::int64_t t0 = now_ns();
+      if (!solve_once(i)) return false;
+      const std::int64_t t1 = now_ns();
+      if (i >= warm) ms->push_back(static_cast<double>(t1 - t0) * 1e-6);
+      if (period_ns > 0) {
+        const std::int64_t m = pacer.finish(t1);
+        if (i >= warm) *missed += m;
+      }
+    }
+    return true;
+  };
+  std::vector<std::pair<std::string, Stats>> report;
 
   struct Scene {
     const char* name;
@@ -231,7 +433,8 @@ int main(int argc, char** argv) {
   bool over_budget = false;
   double base_p50 = 0.0;
   for (const Scene& scene : scenes) {
-    MppiParams params;
+    if (lap_scenes_only && !scene.use_lap) continue;
+    MppiParams params = overrides;
     params.horizon_steps = horizon;
     params.samples = samples;
     params.seed = 7;
@@ -249,23 +452,27 @@ int main(int argc, char** argv) {
     in.lap = scene.use_lap ? &lap_profile : nullptr;
     std::vector<double> ms;
     ms.reserve(static_cast<std::size_t>(solves));
-    for (int i = 0; i < solves + 50; ++i) {
-      // Wobble the state a little so the warm start has something to do.
-      in.x0.y = 0.05 * std::sin(0.1 * i);
-      in.x0.yaw = 0.1 * std::sin(0.07 * i);
-      in.x0.delta = 0.1 * std::sin(0.13 * i);
-      const auto t0 = std::chrono::steady_clock::now();
-      const SolveOutput out = solver.solve(in);
-      const double dt =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-      if (!std::isfinite(out.cmd.speed_cmd)) {
-        finish_threads();
-        return 3;
-      }
-      if (i >= 50) ms.push_back(dt);  // the first 50 are warm up
+    std::int64_t missed = 0;
+    const bool finite = run_solves(
+        solves + 50, 50,  // the first 50 are warm up
+        [&](int i) {
+          // Wobble the state a little so the warm start has something to do.
+          in.x0.y = 0.05 * std::sin(0.1 * i);
+          in.x0.yaw = 0.1 * std::sin(0.07 * i);
+          in.x0.delta = 0.1 * std::sin(0.13 * i);
+          const SolveOutput out = solver.solve(in);
+          return std::isfinite(out.cmd.speed_cmd);
+        },
+        &ms, &missed);
+    if (!finite) {
+      finish_threads();
+      return 3;
     }
-    const Stats s = stats_of(ms);
+    Stats s = stats_of(ms);
+    s.missed = missed;
     print_stats(scene.name, s, budget_ms);
+    report.emplace_back(scene.name, s);
+    if (max_over_halve >= 0 && s.over_halve > max_over_halve) over_budget = true;
     if (!scene.use_gate && scene.confidence == 1.0) base_p50 = s.p50;
     if (scene.use_gate && scene.confidence == 1.0) {
       std::printf("  p50 against the same scene without the hooks: %+.3f ms\n", s.p50 - base_p50);
@@ -298,6 +505,7 @@ int main(int argc, char** argv) {
     pc.logic.require_gated_for_start = false;
     pc.logic.start_ticks = 5;
 #endif
+    pc.mppi = overrides;
     pc.mppi.samples = samples;
     pc.mppi.seed = 7;
     pc.max_samples = samples;
@@ -321,8 +529,11 @@ int main(int argc, char** argv) {
     };
     double t = 1000.0;
     std::vector<double> tick_ms, solve_ms, publish_ms;
+    BenchPacer pacer(now_ns() + (period_ns > 0 ? period_ns : 0), period_ns > 0 ? period_ns : 1);
+    std::int64_t planner_missed = 0;
     for (int i = 0; i < solves + 300; ++i) {
       t += 0.02;
+      if (period_ns > 0) sleep_until_ns(pacer.next_release_ns());
       const TickInput in = make_input(t);
       const bool measure = i >= 300;  // warm up: leave STARTING, ramp, warm start
 #ifdef RACER_BENCH_OLD
@@ -340,6 +551,10 @@ int main(int argc, char** argv) {
       const auto b = std::chrono::steady_clock::now();
       planner.publish(pin);
       const auto c = std::chrono::steady_clock::now();
+      if (period_ns > 0) {
+        const std::int64_t m = pacer.finish(now_ns());
+        if (measure) planner_missed += m;
+      }
       if (measure) {
         solve_ms.push_back(std::chrono::duration<double, std::milli>(b - a).count());
         publish_ms.push_back(std::chrono::duration<double, std::milli>(c - b).count());
@@ -349,7 +564,11 @@ int main(int argc, char** argv) {
     }
     print_stats("planner tick (solve + output) ", stats_of(tick_ms), budget_ms);
     if (!solve_ms.empty()) {
-      print_stats("planner solve()               ", stats_of(solve_ms), budget_ms);
+      Stats ss = stats_of(solve_ms);
+      ss.missed = planner_missed;
+      print_stats("planner solve()               ", ss, budget_ms);
+      report.emplace_back("planner solve()", ss);
+      if (max_over_halve >= 0 && ss.over_halve > max_over_halve) over_budget = true;
       const Stats ps = stats_of(publish_ms);
       std::printf("planner publish() path ms: p50 %.4f  p90 %.4f  p99 %.4f  max %.4f\n", ps.p50,
                   ps.p90, ps.p99, ps.max);
@@ -382,5 +601,29 @@ int main(int argc, char** argv) {
       "free-space field build ms: p50 %.3f  p90 %.3f  p99 %.3f  max %.3f  (budget p99 %.1f)\n",
       fs.p50, fs.p90, fs.p99, fs.max, field_budget_ms);
   if (fs.p99 > field_budget_ms) over_budget = true;
+  if (!report_json.empty()) {
+    std::FILE* f = std::fopen(report_json.c_str(), "w");
+    if (f == nullptr) {
+      std::fprintf(stderr, "mppi_bench: cannot write %s\n", report_json.c_str());
+      return 2;
+    }
+    std::fprintf(f, "{\n  \"schema\": \"mppi-bench/1\",\n  \"model\": \"%s\",\n",
+                 loaded.bundle->model_id.c_str());
+    std::fprintf(f,
+                 "  \"samples\": %d,\n  \"horizon\": %d,\n  \"solves\": %d,\n"
+                 "  \"period_ms\": %.3f,\n  \"pin_cpu\": %d,\n  \"background_threads\": %d,\n"
+                 "  \"fast_mlp\": %s,\n  \"float32_mlp\": %s,\n  \"budget_ms\": %.3f,\n"
+                 "  \"over_budget\": %s,\n  \"mppi_params\": [",
+                 samples, horizon, solves, period_ms, pin_cpu, background_threads,
+                 fast_mlp ? "true" : "false", float32_mlp ? "true" : "false", budget_ms,
+                 over_budget ? "true" : "false");
+    for (std::size_t i = 0; i < mppi_kv.size(); ++i)
+      std::fprintf(f, "%s\"%s\"", i ? ", " : "", mppi_kv[i].c_str());
+    std::fprintf(f, "],\n  \"field_build_p99_ms\": %.4f,\n  \"scenes\": [\n", fs.p99);
+    for (std::size_t i = 0; i < report.size(); ++i)
+      json_stats(f, report[i].first.c_str(), report[i].second, i + 1 == report.size());
+    std::fprintf(f, "  ]\n}\n");
+    std::fclose(f);
+  }
   return over_budget ? 1 : 0;
 }

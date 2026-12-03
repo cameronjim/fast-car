@@ -1,4 +1,4 @@
-"""tools/jetson_load_bench.sh (PLAN_PNP P1): the command it runs in the stack container and the
+"""tools/jetson_load_bench.sh (PLAN_PNP P1, PLAN_PNP2 P2): the command it runs in the stack container and the
 verdict it prints, with a fake `docker` (DOCKER=...) that records its arguments."""
 
 from __future__ import annotations
@@ -15,15 +15,22 @@ SCRIPT = Path(__file__).resolve().parents[1] / "jetson_load_bench.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
 
-def _fake_docker(tmp_path: Path, running: str = "true", bench_exit: int = 0) -> Path:
+K6_OUT = " --mppi-param w_gate_barrier=10.0 --mppi-param gate_barrier_predicted=true"
+
+
+def _fake_docker(
+    tmp_path: Path, running: str = "true", bench_exit: int = 0, nodes: str = ""
+) -> Path:
     log = tmp_path / "calls.log"
     fake = tmp_path / "docker"
+    listed = "/rosbag2_recorder\\n/sllidar_node\\n" + nodes
     fake.write_text(
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$*" >> "{log}"\n'
         'if [ "$1" = inspect ]; then echo ' + running + "; exit 0; fi\n"
         'case "$*" in\n'
-        '  *"node list"*) printf "/rosbag2_recorder\\n/sllidar_node\\n"; exit 0 ;;\n'
+        f'  *"node list"*) printf "{listed}"; exit 0 ;;\n'
+        f'  *DV1_VARIANTS*) printf -- "{K6_OUT}"; exit 0 ;;\n'
         f'  *mppi_bench*) echo "solve ms: p99 6.8"; exit {bench_exit} ;;\n'
         "esac\n"
     )
@@ -38,51 +45,76 @@ def _run(tmp_path: Path, *args: str, **fake: object) -> subprocess.CompletedProc
     )
 
 
-def test_pass_runs_the_bench_in_the_stack_with_the_default_budget(tmp_path: Path) -> None:
+def _bench_calls(tmp_path: Path) -> list[str]:
+    return [c for c in (tmp_path / "calls.log").read_text().splitlines() if "mppi_bench" in c]
+
+
+def test_the_default_measures_the_drive_rt_duty_cycled_k6_prototype(tmp_path: Path) -> None:
+    # PLAN_PNP2 P2: FIFO 40, one solve per 20 ms, the prototype bundle and MLP, K6 parameters
+    # from the launch file, three repeats of 3000, no synthetic load
     r = _run(tmp_path)
     assert r.returncode == 0, r.stderr
     assert "VERDICT: PASS" in r.stdout
-    calls = (tmp_path / "calls.log").read_text().splitlines()
-    bench = [c for c in calls if "mppi_bench" in c]
-    assert len(bench) == 1
-    assert bench[0].startswith("exec car-stack bash -lc ")
-    assert (
-        "ros2 run racer_planner mppi_bench --bundle '/workspace/data/pnp/models/dyn-v0.1-2026-11-12' "
-        "--samples 512 --solves 2000 --background-load" in bench[0]
-    )
-    assert "--budget-ms" not in bench[0]  # the tool's own default, 12 ms
+    bench = _bench_calls(tmp_path)
+    assert len(bench) == 3
+    for i, b in enumerate(bench, 1):
+        assert b.startswith("exec car-stack bash -lc ")
+        assert (
+            "chrt -f 40 ros2 run racer_planner mppi_bench --bundle "
+            "'/workspace/data/pnp/models/dyn-v0.11-2026-12-01' --samples 512 --solves 3000 "
+            "--period-ms 20 --scenes lap --max-over-15 0" in b
+        )
+        assert f"/repeat-{i}.json'" in b
+        assert "--fast-mlp --float32-mlp" + K6_OUT in b
+        assert "--background" not in b and "--budget-ms" not in b  # the tool's own 12 ms
+    calls = (tmp_path / "calls.log").read_text()
+    assert "pnp.launch.py" in calls and "DV1_VARIANTS['K6'][1]" in calls
+    assert "sched_rt_runtime_us" in calls and "sha256sum" in calls and "thermal_zone" in calls
     assert "stack: rosbag2_recorder running" in r.stdout
-    assert "stack: WARNING camera_usb not in the graph" in r.stdout
+    assert "stack: camera_usb not in the graph" in r.stdout
+    assert "OVERLOAD" not in r.stdout
 
 
-def test_over_budget_is_fail_and_another_code_is_error(tmp_path: Path) -> None:
+def test_a_running_planner_is_refused(tmp_path: Path) -> None:
+    r = _run(tmp_path, nodes="/mppi_planner\\n")
+    assert r.returncode == 2 and "VERDICT: ERROR" in r.stdout and "planner is running" in r.stderr
+    assert _bench_calls(tmp_path) == []
+
+
+def test_one_failing_repeat_fails_and_another_code_is_error(tmp_path: Path) -> None:
     r = _run(tmp_path, bench_exit=1)
     assert r.returncode == 1 and "VERDICT: FAIL" in r.stdout
     r = _run(tmp_path, bench_exit=127)
-    assert r.returncode == 2 and "VERDICT: ERROR (mppi_bench exit 127" in r.stdout
+    assert r.returncode == 2 and "VERDICT: ERROR" in r.stdout
 
 
-def test_bundle_and_container_arguments(tmp_path: Path) -> None:
-    r = _run(tmp_path, "--bundle", "/m/dyn-x", "--container", "stack2")
-    assert r.returncode == 0
+def test_the_options_change_the_command(tmp_path: Path) -> None:
+    r = _run(
+        tmp_path,
+        *("--bundle", "/m/dyn-x", "--container", "stack2", "--samples", "1024"),
+        *("--solves", "100", "--repeats", "1", "--label", "usb+csi", "--pin", "3"),
+        *("--exact-mlp", "--no-k6", "--no-rt", "--stress", "6"),
+    )
+    assert r.returncode == 0, r.stderr
     calls = (tmp_path / "calls.log").read_text()
     assert "inspect -f {{.State.Running}} stack2" in calls
-    assert "exec stack2 bash -lc" in calls and "--bundle '/m/dyn-x'" in calls
+    assert "DV1_VARIANTS" not in calls
+    (b,) = _bench_calls(tmp_path)
+    assert b.startswith("exec stack2 bash -lc ")
+    assert (
+        "&& ros2 run racer_planner mppi_bench --bundle '/m/dyn-x' --samples 1024 --solves 100" in b
+    )
+    assert "chrt" not in b and "--fast-mlp" not in b and "--mppi-param" not in b
+    assert b.endswith("--pin 3 --background-threads 6")
+    assert "-usb+csi/repeat-1.json" in b
+    assert "OVERLOAD DIAGNOSTIC (6 busy threads)" in r.stdout
 
 
-def test_mlp_flags_pass_through_to_the_bench(tmp_path: Path) -> None:
-    r = _run(tmp_path, "--bundle", "/m/dyn-x", "--fast-mlp", "--float32-mlp")
+def test_the_old_mlp_flags_are_still_accepted(tmp_path: Path) -> None:
+    r = _run(tmp_path, "--repeats", "1", "--fast-mlp", "--float32-mlp")
     assert r.returncode == 0, r.stderr
-    bench = [c for c in (tmp_path / "calls.log").read_text().splitlines() if "mppi_bench" in c]
-    assert "--background-load --fast-mlp --float32-mlp" in bench[0]
-    assert "mlp flags: --fast-mlp --float32-mlp" in r.stdout
-
-
-def test_no_mlp_flags_by_default(tmp_path: Path) -> None:
-    r = _run(tmp_path)
-    bench = [c for c in (tmp_path / "calls.log").read_text().splitlines() if "mppi_bench" in c]
-    assert "--fast-mlp" not in bench[0] and "--float32-mlp" not in bench[0]
-    assert "mlp flags: none" in r.stdout
+    (b,) = _bench_calls(tmp_path)
+    assert b.count("--fast-mlp") == 1
 
 
 def test_a_stopped_stack_or_a_bad_argument_is_an_error(tmp_path: Path) -> None:
@@ -91,5 +123,8 @@ def test_a_stopped_stack_or_a_bad_argument_is_an_error(tmp_path: Path) -> None:
     assert "mppi_bench" not in (tmp_path / "calls.log").read_text()
     r = _run(tmp_path, "--nope")
     assert r.returncode == 2 and "unknown argument --nope" in r.stderr
+    for bad in (("--samples", "x"), ("--repeats", "0"), ("--label", "a b"), ("--label", "a;b")):
+        r = _run(tmp_path, *bad)
+        assert r.returncode == 2, bad
     r = _run(tmp_path, "--help")
     assert r.returncode == 0 and "jetson_load_bench.sh [--bundle DIR]" in r.stdout

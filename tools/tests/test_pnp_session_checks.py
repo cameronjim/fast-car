@@ -225,6 +225,17 @@ def test_samples_histogram_share_at_max_and_late_solves() -> None:
     assert s["solve_ms"]["p50"] == pytest.approx(2.0)
 
 
+def test_a_status_repeated_for_the_same_cycle_is_not_a_second_solve() -> None:
+    # PLAN_PNP2 P2: count solves by planner cycle; and the solves over the 12 ms aim
+    b = Bag()
+    for k in range(10):
+        b.planner(k * DT, cycle=k + 1, solve=0.013 if k == 3 else 0.002)
+    b.planner(10 * DT, cycle=10, solve=0.002)  # the cycle-10 status again
+    s = sc.samples_block(b.data(), 0.0, 3.0)["solve_ms"]
+    assert s["solves"] == 10 and s["repeated_status"] == 1
+    assert s["over_12ms"] == 1 and s["late_over_15ms"] == 0
+
+
 # ---- start ------------------------------------------------------------------------------------------
 
 
@@ -330,6 +341,8 @@ def test_latch_repeats_and_skips() -> None:
     assert lt["repeated"] == 3  # 2->2, 2->2, 7->7
     assert lt["skipped"] == 2  # 2->4 and 5->7; 4->5 is a step of one
     assert lt["command_age_ms_p50"] == pytest.approx(20.0)
+    assert lt["command_age_ms_p99"] == pytest.approx(20.0)
+    assert lt["command_age_ms_max"] == pytest.approx(20.0)
     assert lt["dt_ms"]["over_45ms"] == 0
 
 

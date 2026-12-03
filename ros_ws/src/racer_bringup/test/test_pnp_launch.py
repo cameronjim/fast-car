@@ -1660,3 +1660,15 @@ def test_lap_step_arguments_pass_nothing_by_default_and_reach_the_lap_node(
     for bad in (("0.0", "false"), ("2.0", "false"), ("nan", "false"), ("", "yes")):
         with pytest.raises(RuntimeError):
             m.lap_step_parameters(*bad)
+
+
+def test_mppi_bench_maps_every_planner_parameter_of_every_dv1_variant() -> None:
+    # PLAN_PNP2 P2: tools/jetson_load_bench.sh --k6 passes DV1_VARIANTS["K6"]'s planner parameters
+    # to mppi_bench --mppi-param, which refuses a key it does not map; keep the two in step.
+    src = (_LAUNCH_DIR.parents[1] / "racer_planner" / "src" / "mppi_bench.cpp").read_text()
+    body = src[src.index("bool apply_mppi_param") :]
+    body = body[: body.index("\n}\n")]
+    mapped = set(re.findall(r'k == "([a-z_0-9]+)"', body))
+    m = _module()
+    for variant, (_lap, planner) in m.DV1_VARIANTS.items():
+        assert set(planner) <= mapped, (variant, set(planner) - mapped)

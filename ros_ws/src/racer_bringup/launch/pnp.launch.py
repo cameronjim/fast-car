@@ -692,6 +692,27 @@ DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
             "gate_barrier_predicted": True,
         },
     ),
+    # K7 (PLAN_PNP2 P4, development): K6 with the margin-driven bound. The bound rises at a
+    # station while its margins are healthy, whether or not the car reached it, and backs off
+    # locally; K6's "best speed driven + 0.2" locked wherever the planner, not the bound, was
+    # the limit (2026-12-02).
+    "K7": (
+        {
+            **_DV1_COMMON_LAP,
+            "value_profile_mode": "freeze_after_first_clean_lap",
+            "bound_hold_after_doubtful": True,
+            "ttc_warning_zone_laps": K3S_TTC_ZONE_LAPS,
+            "bound_mode": "margin",
+        },
+        {
+            "lap_station_mode": "track",
+            "lap_reward_mode": "replace",
+            "w_gate_barrier": K4_W_GATE_BARRIER,
+            "gate_barrier_margin": K4_GATE_BARRIER_MARGIN,
+            "gate_barrier_steps": K6_GATE_BARRIER_STEPS,
+            "gate_barrier_predicted": True,
+        },
+    ),
 }
 
 

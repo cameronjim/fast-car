@@ -325,6 +325,7 @@ export function TuneTab() {
                   {n.dv1_variant === "K4" && <div class="sub">K4 is K3s's lap parts with a gate barrier in the planner (charges only plans inside the TTC warning band) instead of the heavier gate cost, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K5" && <div class="sub">K5 is K4 with the gate barrier judged from the predicted pose of each plan step, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K6" && <div class="sub">K6 is K5 with the gate barrier on the first 4 plan steps; 0 TTC warnings in sim on the prototype stack where K3s warns, about as fast late in a run, unregistered: start with the speed cap, owner on the kill switch.</div>}
+                  {n.dv1_variant === "K7" && <div class="sub">K7 is K6 with the margin-driven bound (PLAN_PNP2 P4): each station's bound rises while its clearance and lateral margins are healthy and steps down locally on a caution, so it cannot lock where the planner is the limit. Development, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {pErr.dv1_variant && <div class="why">{pErr.dv1_variant}</div>}
                 </>
               )}

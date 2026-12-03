@@ -263,6 +263,48 @@ class LapMemoryNode(Node):
             "D v1: update (registered) or freeze_after_first_clean_lap (the cost to go of the "
             "first stored lap only).",
         )
+        # PLAN_PNP2 P4 (K7): the margin-driven bound and its tuning.
+        bound_mode = declare_str(
+            "bound_mode",
+            _DEFAULTS.bound_mode,
+            "D v1 bound: achieved (the best speed driven + explore_dv_mps) or margin (K7: a "
+            "per-station bound moved by each lap's margin score; PLAN_PNP2 P4).",
+        )
+        margin_up = declare(
+            "margin_step_up_mps",
+            _DEFAULTS.margin_step_up_mps,
+            "bound_mode margin: step up per lap where the margins are healthy, m/s.",
+            0.01,
+            0.5,
+        )
+        margin_down = declare(
+            "margin_step_down_mps",
+            _DEFAULTS.margin_step_down_mps,
+            "bound_mode margin: step down where they are not or a caution zone was made, m/s.",
+            0.01,
+            1.0,
+        )
+        margin_coast = declare(
+            "margin_a_coast_mps2",
+            _DEFAULTS.margin_a_coast_mps2,
+            "bound_mode margin: deceleration a step down may ask of the planner, m/s^2.",
+            0.1,
+            10.0,
+        )
+        margin_clear = declare(
+            "margin_clearance_ref_m",
+            _DEFAULTS.margin_clearance_ref_m,
+            "bound_mode margin: plan clearance at which the clearance usage is 1, metres.",
+            0.01,
+            1.0,
+        )
+        margin_alat = declare(
+            "margin_a_lat_mps2",
+            _DEFAULTS.margin_a_lat_mps2,
+            "bound_mode margin: lateral acceleration at which the lateral usage is 1, m/s^2.",
+            0.1,
+            20.0,
+        )
         station_uncertainty = bool(
             self.declare_parameter(
                 "station_uncertainty",
@@ -612,6 +654,12 @@ class LapMemoryNode(Node):
             zone_floor_mode=zone_floor_mode,
             bound_hold_after_doubtful=bound_hold,
             ttc_warning_zone_laps=ttc_zone_laps,
+            bound_mode=bound_mode,
+            margin_step_up_mps=float(margin_up),
+            margin_step_down_mps=float(margin_down),
+            margin_a_coast_mps2=float(margin_coast),
+            margin_clearance_ref_m=float(margin_clear),
+            margin_a_lat_mps2=float(margin_alat),
             gate=gate if lap_source == "start_scan" or external else None,
             external=(
                 ExternalConfig(

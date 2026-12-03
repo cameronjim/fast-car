@@ -117,8 +117,9 @@ class EngineRig:
         ready: bool = True,
         ext: ExternalConfig | None = None,
         status_period_s: float | None = 1.0,
+        **kw: object,
     ) -> None:
-        self.mem = memory(source, mode, ext)
+        self.mem = memory(source, mode, ext, **kw)
         self.lap_m = lap_m
         self.speed = speed
         self.k = 0

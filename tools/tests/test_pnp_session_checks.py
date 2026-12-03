@@ -928,3 +928,23 @@ def test_learning_block_flags_clean_laps_that_were_not_stored():
     assert (
         sc.learning_block(sc.SessionData(name="x", t0_log_s=0.0), 0.0, 1.0)["laps_stored"] is None
     )
+
+
+def test_learning_block_reports_the_k7_margin_bound():
+    # PLAN_PNP2 P4: the bound's range and the stations each lap stepped
+    d = _learning_data("laps_stored", 5, 5)
+    _t, st = d.pnp_status[-1]
+    st.update(
+        {
+            "bound_mode": "margin",
+            "margin_bound_min": 0.75,
+            "margin_bound_max": 1.1,
+            "margin_steps": [
+                {"lap": 5, "up": 40, "hold": 3, "down": 11, "caution": 11, "g_max": 1.2}
+            ],
+        }
+    )
+    ln = sc.learning_block(d, 0.0, 120.0)
+    assert ln["bound_mode"] == "margin" and ln["margin_bound_max"] == 1.1
+    assert ln["margin_steps"][0]["down"] == 11
+    assert sc.learning_block(_learning_data("laps_stored", 5, 5), 0.0, 120.0)["bound_mode"] is None

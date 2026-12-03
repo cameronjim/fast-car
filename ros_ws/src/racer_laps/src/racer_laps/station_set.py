@@ -19,6 +19,21 @@ the time to finish `ctg(s)` (the lap time at s = 0, 0 at the end). Across the st
 * The bound handed to the planner is `v_bound(s) = v_safe(s) + explore_dv_mps` outside zones.
   Exploration therefore adds at most `explore_dv_mps` over the best speed already driven.
 
+Bound modes (PLAN_PNP2 P4). `achieved` (above, the default) locks wherever the planner, not the
+bound, is the active limit: the car never reaches `v_safe + explore`, so `v_safe` stops rising
+(2026-12-02: 0.05 to 0.10 m/s a lap where it binds, nothing where the shortfall passes 0.2).
+`margin` (K7) keeps its own per-station bound `b(s)` instead:
+* it starts at the cap of the first stored lap everywhere;
+* after each stored lap a margin score `g(s)` (the largest normalised usage in a 0.5 m window:
+  plan clearance against `clearance_ref_m`, lateral acceleration against `a_lat_ref_mps2`) moves
+  it: `g < 0.9` steps up by `step_up_mps` (halved for 3 laps at a station that stepped down),
+  `0.9 <= g <= 1.0` holds, `g > 1.0` steps down by `step_down_mps`;
+* every caution zone made on the lap (any lap, stored or not) steps its stations down;
+* then a backward pass, `b(s)^2 <= b(s + ds)^2 + 2 a_coast ds`, so the planner never meets a step
+  down it must brake hard for, and the limits: the ceiling and the floor;
+* outside a zone the bound is `b(s)` (no explore step: the step is in `b`), inside one the zone's.
+A doubtful closure moves nothing. The score and the reason of every step are kept per lap.
+
 Honest limits. The set is (station, speed), not the full state: lateral position and heading are
 constrained by the live scan in the planner, not by memory. The improvement proof of Learning MPC
 (Rosolia and Borrelli) assumes a perfect model and a full-state safe set; neither holds here. That
@@ -41,7 +56,29 @@ FloatArray = NDArray[np.float64]
 SPACING_M = 0.10
 #: A lap is stored only if its samples span at least this share of the reference length.
 MIN_COVERAGE = 0.8
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
+_FORMATS_READ = (1, 2)
+BOUND_MODES = ("achieved", "margin")
+#: K7 hold band of the margin score (Lambertini et al.'s progression rule; PLAN_PNP2 P4).
+MARGIN_UP_BELOW = 0.9
+MARGIN_DOWN_ABOVE = 1.0
+#: Half the margin window (0.5 m) and how many laps a step down halves the step up there.
+MARGIN_WINDOW_HALF_M = 0.25
+MARGIN_HALVE_LAPS = 3
+
+
+@dataclass(frozen=True)
+class MarginStep:
+    """What one lap did to the K7 bound (PLAN_PNP2 P4): station counts and the score."""
+
+    lap_index: int
+    up: int
+    hold: int
+    down: int
+    caution: int
+    no_data: int
+    g_max: float
+    stored: bool
 
 
 @dataclass(frozen=True)
@@ -89,6 +126,23 @@ REASON_NO_REFERENCE = "no_reference"
 REASON_BAD_INPUT = "bad_input"
 REASON_LOW_COVERAGE = "low_coverage"
 REASON_NOT_FINITE = "not_finite"
+
+
+def backward_coast_pass(b: FloatArray, ds_m: float, a_coast_mps2: float) -> FloatArray:
+    """PLAN_PNP2 P4: lower `b` (a periodic speed bound on a grid of spacing `ds_m`) until no step
+    down between neighbours needs more than `a_coast_mps2`: `b[i]^2 <= b[i+1]^2 + 2 a ds`.
+    Two passes backward round the loop settle the wrap."""
+    out = np.asarray(b, dtype=np.float64).copy()
+    n = out.shape[0]
+    if n == 0 or not (a_coast_mps2 > 0.0):
+        return out
+    reach = 2.0 * a_coast_mps2 * ds_m
+    for _ in range(2):
+        for i in range(n - 1, -1, -1):
+            nxt = out[(i + 1) % n]
+            lim = math.sqrt(max(nxt, 0.0) ** 2 + reach)
+            out[i] = min(out[i], lim)
+    return out
 
 
 def resample_station_lap(
@@ -185,6 +239,7 @@ class StationSet:
         zone_merge: bool = True,
         value_profile_mode: str = "update",
         zone_floor_mode: str = "floor_wins",
+        bound_mode: str = "achieved",
     ) -> None:
         if spacing_m <= 0.0 or min_filter_half_m < 0.0 or caution_before_m <= 0.0:
             raise ValueError("station set spacing and zone lengths must be positive")
@@ -198,6 +253,16 @@ class StationSet:
             raise ValueError(
                 f"zone_floor_mode must be one of {ZONE_FLOOR_MODES}, got {zone_floor_mode!r}"
             )
+        if bound_mode not in BOUND_MODES:
+            raise ValueError(f"bound_mode must be one of {BOUND_MODES}, got {bound_mode!r}")
+        #: PLAN_PNP2 P4: `achieved` (D v1 as registered) or `margin` (K7, `update_margin_bound`).
+        self.bound_mode = bound_mode
+        #: K7 per-station bound (empty until the first stored lap) and the lap through which each
+        #: station's step up is halved after a step down.
+        self._b: FloatArray = np.zeros(0)
+        self._halve_until: FloatArray = np.zeros(0)
+        #: One `MarginStep` per lap that moved (or tried to move) the K7 bound.
+        self.margin_log: list[MarginStep] = []
         #: Brief 53 switch: `update` (registered) builds Q from every stored lap,
         #: `freeze_after_first_clean_lap` from the first stored lap only (the speed profile still
         #: learns from every lap).
@@ -332,6 +397,10 @@ class StationSet:
             )
             for z in self._zones
         ]
+        if self._b.size == n_old:
+            self._b = np.interp(u_new[:n_new], u_old, np.concatenate([self._b, self._b[:1]]))
+            h_ext = np.concatenate([self._halve_until, self._halve_until[:1]])
+            self._halve_until = np.round(np.interp(u_new[:n_new], u_old, h_ext))
         self._l_ref = float(l_ref_m)
         self._n = n_new
         self._rebuild()
@@ -349,6 +418,106 @@ class StationSet:
             self._t_best = float(min(lap.lap_time_s for lap in self._laps))
         # Q(0) = T_best by construction; make the lap end exactly Q(0) - T_best.
         self._q[-1] = self._q[0] - self._t_best
+
+    # -- the K7 margin bound (PLAN_PNP2 P4) ---------------------------------------------------
+
+    @property
+    def margin_bound(self) -> FloatArray:
+        """The K7 bound on the grid (empty before the first stored lap or in `achieved`)."""
+        return self._b.copy()
+
+    def margin_score(
+        self,
+        station_m: FloatArray,
+        length_m: float,
+        clearance_m: FloatArray,
+        speed_mps: FloatArray,
+        steering_rad: FloatArray,
+        wheelbase_m: float,
+        clearance_ref_m: float,
+        a_lat_ref_mps2: float,
+    ) -> FloatArray:
+        """`g(s)` on the grid from one lap's samples: per sample the larger of `clearance_ref /
+        plan clearance` and `|v^2 tan(steering) / wheelbase| / a_lat_ref`, then the largest
+        within 0.25 m either side of each station (periodic). NaN where no sample fell."""
+        n = self._n
+        g = np.full(n, math.nan)
+        if n == 0 or not (length_m > 0.0) or station_m.shape[0] == 0:
+            return g
+        s = np.mod(station_m * (self._l_ref / length_m), self._l_ref)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            clear = np.where(clearance_m > 0.0, clearance_ref_m / clearance_m, math.inf)
+            clear = np.where(np.isfinite(clearance_m), clear, 0.0)
+            lat = np.abs(speed_mps**2 * np.tan(steering_rad) / wheelbase_m) / a_lat_ref_mps2
+        u = np.maximum(clear, np.where(np.isfinite(lat), lat, 0.0))
+        ok = np.isfinite(s)
+        s, u = s[ok], u[ok]
+        h = self._l_ref / n
+        half = MARGIN_WINDOW_HALF_M
+        for j in range(n):
+            d = np.abs(np.mod(s - j * h + 0.5 * self._l_ref, self._l_ref) - 0.5 * self._l_ref)
+            near = u[d <= half + 1e-9]
+            if near.size:
+                g[j] = float(np.max(near))
+        return g
+
+    def stations_before(self, centre_m: float, length_m: float) -> FloatArray:
+        """Grid stations from `length_m` before `centre_m` up to it (periodic), as a bool mask."""
+        n = self._n
+        if n == 0:
+            return np.zeros(0, dtype=bool)
+        grid = np.arange(n) * (self._l_ref / n)
+        behind = np.mod(centre_m - grid, self._l_ref)
+        return (behind <= length_m + ZONE_EDGE_EPS_M) | (behind >= self._l_ref - ZONE_EDGE_EPS_M)
+
+    def update_margin_bound(
+        self,
+        lap_index: int,
+        g: FloatArray,
+        caution: FloatArray,
+        stored: bool,
+        cap_mps: float,
+        ceiling_mps: float,
+        step_up_mps: float,
+        step_down_mps: float,
+        a_coast_mps2: float,
+    ) -> MarginStep | None:
+        """One lap's K7 update. `g` is `margin_score` (NaN: no data, hold); `caution` marks the
+        stations of the caution zones made on the lap. A stored lap steps up, holds and steps
+        down; a lap that was not stored (unclean) only steps down. The first stored lap starts
+        the bound at its cap. None in `achieved` mode or before a reference length."""
+        n = self._n
+        if self.bound_mode != "margin" or n == 0:
+            return None
+        if self._b.size != n:
+            if not stored:
+                return None
+            self._b = np.full(n, float(min(cap_mps, ceiling_mps)))
+            self._halve_until = np.zeros(n)
+        caution = np.asarray(caution, dtype=bool)
+        healthy = np.isfinite(g) & (g < MARGIN_UP_BELOW) & ~caution
+        over = np.isfinite(g) & (g > MARGIN_DOWN_ABOVE)
+        down = caution | over
+        up = healthy & bool(stored)
+        step = np.where(lap_index <= self._halve_until, 0.5 * step_up_mps, step_up_mps)
+        b = self._b + np.where(up, step, 0.0)
+        b = np.where(down, b - step_down_mps, b)
+        self._halve_until = np.where(down, lap_index + MARGIN_HALVE_LAPS, self._halve_until)
+        b = np.clip(b, self.floor_mps, ceiling_mps)
+        self._b = backward_coast_pass(b, self._l_ref / n, a_coast_mps2)
+        finite = g[np.isfinite(g)]
+        rec = MarginStep(
+            lap_index=int(lap_index),
+            up=int(np.sum(up & ~down)),
+            hold=int(np.sum(~up & ~down & np.isfinite(g))),
+            down=int(np.sum(down)),
+            caution=int(np.sum(caution)),
+            no_data=int(np.sum(~np.isfinite(g))),
+            g_max=float(finite.max()) if finite.size else math.nan,
+            stored=bool(stored),
+        )
+        self.margin_log.append(rec)
+        return rec
 
     # -- zones -----------------------------------------------------------------------------
 
@@ -438,7 +607,13 @@ class StationSet:
             zone_cap = np.where(inside, np.minimum(zone_cap, max(0.0, z.speed_mps - 0.1)), zone_cap)
         # inside any zone: the lowest of the zones' caps and v_safe, no exploration step
         in_zone = np.isfinite(zone_cap)
-        bound = np.where(in_zone, np.minimum(safe, zone_cap), safe + explore_dv_mps)
+        if self.bound_mode == "margin" and self._b.size == self._n:
+            # K7: the per-station bound; the exploration is in its steps
+            ext = np.concatenate([self._b, self._b[:1]])
+            b = np.interp(s_mod, np.arange(self._n + 1) * (self._l_ref / self._n), ext)
+            bound = np.where(in_zone, np.minimum(b, zone_cap), b)
+        else:
+            bound = np.where(in_zone, np.minimum(safe, zone_cap), safe + explore_dv_mps)
         if self.zone_floor_mode == "cap_wins":
             # owner decision 5: in a zone the cap wins, below the floor is a hold (0), never a raise
             lifted = np.maximum(bound, self.floor_mps)
@@ -492,7 +667,9 @@ class StationSet:
 
     def clear_laps(self) -> None:
         """Brief 53 `reset_on_change`: drop every stored lap (zones and the reference length
-        stay)."""
+        stay). The K7 bound goes with them (it restarts at the next stored lap's cap)."""
+        self._b = np.zeros(0)
+        self._halve_until = np.zeros(0)
         self._laps = []
         self._v_safe = np.zeros(0)
         self._q = np.zeros(0)
@@ -566,6 +743,10 @@ class StationSet:
             ],
             dtype=float,
         ).reshape(-1, 5)
+        # format 2 (PLAN_PNP2 P4): the K7 bound and its halving state (empty in `achieved`)
+        data["bound_mode"] = np.array([BOUND_MODES.index(self.bound_mode)], dtype=float)
+        data["margin_bound"] = self._b.astype(float)
+        data["margin_halve_until"] = self._halve_until.astype(float)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         with tmp.open("wb") as f:
@@ -575,9 +756,14 @@ class StationSet:
     @classmethod
     def load(cls, path: str | Path) -> StationSet:
         with np.load(Path(path)) as z:
-            if int(z["format_version"][0]) != _FORMAT_VERSION:
+            version = int(z["format_version"][0])
+            if version not in _FORMATS_READ:
                 raise ValueError(f"{path}: unsupported station set format")
-            out = cls(float(z["spacing_m"][0]))
+            mode = BOUND_MODES[int(z["bound_mode"][0])] if version >= 2 else "achieved"
+            out = cls(float(z["spacing_m"][0]), bound_mode=mode)
+            if version >= 2:
+                out._b = np.asarray(z["margin_bound"], dtype=np.float64)
+                out._halve_until = np.asarray(z["margin_halve_until"], dtype=np.float64)
             if math.isfinite(float(z["l_ref_m"][0])):
                 out.set_reference_length(float(z["l_ref_m"][0]))
             for i in range(int(z["n_laps"][0])):

@@ -1074,6 +1074,11 @@ def learning_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
         "braking_episodes": episodes if cur.size else None,
         "braking_per_lap": (episodes / laps_run) if cur.size and laps_run else None,
         "motor_current_p1_a": _pct(cur.tolist(), 1.0) if cur.size else None,
+        # PLAN_PNP2 P4 (K7): the margin bound's range and its steps per lap
+        "bound_mode": None if last is None else last.get("bound_mode"),
+        "margin_bound_min": None if last is None else last.get("margin_bound_min"),
+        "margin_bound_max": None if last is None else last.get("margin_bound_max"),
+        "margin_steps": [] if last is None else list(last.get("margin_steps") or []),
     }
 
 
@@ -1403,6 +1408,18 @@ def markdown(doc: dict[str, Any]) -> str:
                 f"Active braking (motor current under {BRAKE_CURRENT_A:.0f} A): "
                 f"{ln['braking_episodes']} episodes, {_n(ln['braking_per_lap'])} per lap, "
                 f"current p1 {_n(ln['motor_current_p1_a'])} A."
+            )
+        if ln.get("bound_mode") == "margin":
+            steps = "; ".join(
+                f"lap {x.get('lap')} up {x.get('up')} down {x.get('down')} "
+                f"g max {_n(x.get('g_max'))}"
+                for x in ln.get("margin_steps") or []
+            )
+            lines.append(
+                f"K7 margin bound {_n(ln.get('margin_bound_min'))} to "
+                f"{_n(ln.get('margin_bound_max'))} m/s"
+                + (f" (stations stepped, last laps: {steps})" if steps else "")
+                + "."
             )
         lines.append("")
         if r["blips"]:

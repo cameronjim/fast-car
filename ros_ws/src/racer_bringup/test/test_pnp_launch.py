@@ -125,6 +125,7 @@ def test_argument_defaults() -> None:
         "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",
         "dynamics_mlp_float32": "false",
+        "learned_confidence": "false",
         "driving_reference": "false",
         "lap_gate_ratio": "0.85",
         "monitor": "true",
@@ -369,6 +370,26 @@ def test_dynamics_fast_mlp_bad_value_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     with pytest.raises(RuntimeError):
         m._make_actions(_context(dynamics_fast_mlp="yes"))
+
+
+def test_learned_confidence_is_off_by_default_and_true_sets_the_planner_parameter(
+    monkeypatch,
+) -> None:
+    # PLAN_PNP2 P8
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+
+    def planner_params(ctx):  # type: ignore[no-untyped-def]
+        planner = next(
+            a for a in m._make_actions(ctx) if getattr(a, "node_package", "") == "racer_planner"
+        )
+        return _flat_params(planner)
+
+    for ctx in (_context(), _context(learned_confidence="false")):
+        assert m.LEARNED_CONFIDENCE_PARAM not in planner_params(ctx)
+    assert planner_params(_context(learned_confidence="true"))[m.LEARNED_CONFIDENCE_PARAM] is True
+    with pytest.raises(RuntimeError):
+        m._make_actions(_context(learned_confidence="yes"))
 
 
 def test_dynamics_mlp_float32_is_off_by_default_and_adds_nothing(monkeypatch) -> None:

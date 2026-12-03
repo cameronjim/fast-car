@@ -224,6 +224,10 @@ class MppiPlannerNode : public rclcpp::Node {
                                         "Track age from this: no trust (s).");
     lg.conf_rise_per_s = declare_double("conf_rise_per_s", lg.conf_rise_per_s, 0.01, 100.0,
                                         "Track confidence rise limit (1/s); it falls at once.");
+    lg.use_learned_confidence = declare_bool(
+        "use_learned_confidence", lg.use_learned_confidence,
+        "PLAN_PNP2 P8: take the minimum of the ramps and the perception bundle's learned "
+        "confidence (LocalTrack.confidence; NaN, no table, leaves the ramps alone).");
     lg.freespace_speed_fraction =
         declare_double("freespace_speed_fraction", lg.freespace_speed_fraction, 0.3, 1.0,
                        "Share of the speed cap kept at track confidence 0.");
@@ -739,6 +743,7 @@ class MppiPlannerNode : public rclcpp::Node {
     track_.valid_count = msg->valid_count;
     track_.boundary_residual_m = msg->boundary_residual_m;
     track_.intrusion_fraction = msg->intrusion_fraction;
+    track_.learned_confidence = msg->confidence;
     {
       std::lock_guard<std::mutex> lock(meta_mutex_);
       perception_model_id_ = msg->model_id;

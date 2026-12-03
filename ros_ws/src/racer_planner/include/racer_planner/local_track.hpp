@@ -5,6 +5,7 @@
 #define RACER_PLANNER_LOCAL_TRACK_HPP_
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct LocalTrackData {
   int valid_count = 0;
   double boundary_residual_m = 0.0;
   double intrusion_fraction = 0.0;
+  // PLAN_PNP2 P8: LocalTrack.confidence, the bundle's learned confidence (NaN: none).
+  double learned_confidence = std::numeric_limits<double>::quiet_NaN();
 };
 
 enum class TrackValidity {

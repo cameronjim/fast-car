@@ -8,7 +8,7 @@ import time
 import pytest
 from fakes import healthy_ros
 from racer_agent import commands as cmd
-from racer_agent.controller import ActionError
+from racer_agent.controller import HOST_FACTS_DELAY_S, HOST_FACTS_FILE, ActionError
 from racer_agent.prefs import Prefs
 
 
@@ -926,3 +926,40 @@ def test_growth_state_is_forgotten_when_nothing_is_recording(env):
     env.controller._invalidate()
     assert env.controller.list_bags()[0]["active"] is False
     assert env.controller._growth_samples == type(env.controller._growth_samples)()
+
+
+# -- PLAN_PNP2 P0: host facts go into the bag folder of a pnp run ---------------------------------
+
+
+def _bag_and_script(car):
+    script = car.repo / "tools" / "pnp_session" / "hostfacts.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("")
+    bag = car.settings.bags / "2026-12-03T10-00-00_car_teleop"
+    bag.mkdir(parents=True, exist_ok=True)
+    return script, bag
+
+
+def test_a_pnp_start_schedules_the_host_facts_into_the_recording_bag(car):
+    wire_pnp(car)
+    script, bag = _bag_and_script(car)
+    car.controller.start_drive(
+        "pnp", pnp_backend="geometric", pnp_dynamics="dyn-v0-2026-11-12", pnp_rt_sched=False
+    )
+    ((_delay, fn),) = [d for d in car.deferred if d[0] == HOST_FACTS_DELAY_S]
+    fn()
+    (call,) = car.runner.calls_matching("python3", str(script))
+    assert call[2:] == ("--out", str(bag / HOST_FACTS_FILE), "--rt-sched", "off")
+
+
+def test_host_facts_follow_the_rt_sched_flag_and_never_raise(car):
+    script, bag = _bag_and_script(car)
+    assert car.controller.record_host_facts("on") == str(bag / HOST_FACTS_FILE)
+    assert car.runner.calls_matching("python3", str(script))[-1][-1] == "on"
+    script.unlink()
+    assert car.controller.record_host_facts("on") is None  # no script: logged, not raised
+
+
+def test_gap_follow_takes_no_host_facts(car):
+    car.controller.start_drive("gap_follow")
+    assert not [d for d in car.deferred if d[0] == HOST_FACTS_DELAY_S]

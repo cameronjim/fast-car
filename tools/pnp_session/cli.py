@@ -233,12 +233,17 @@ def cmd_session(args: argparse.Namespace) -> int:
 
     report, text = session_checks.run([Path(b) for b in args.bag])
     facts = None
-    if args.host_facts:
+    # PLAN_PNP2 P0: the app agent writes host_facts.json into the bag folder of a pnp run.
+    candidates = [Path(args.host_facts)] if args.host_facts else []
+    candidates += [Path(b) / hostfacts.BAG_FILE for b in args.bag]
+    for path in candidates:
         try:
-            facts = json.loads(Path(args.host_facts).read_text())
+            facts = json.loads(path.read_text())
+            break
         except (OSError, ValueError):
             facts = None  # reported as `not recorded`, never as a pass
-    check = hostfacts.scheduling_check(facts, hostfacts.load_scheduling(), args.rt_sched)
+    rt_sched = args.rt_sched or (facts or {}).get("rt_sched") or "off"
+    check = hostfacts.scheduling_check(facts, hostfacts.load_scheduling(), rt_sched)
     report["scheduling_check"] = check
     text = text.rstrip("\n") + "\n\n" + hostfacts.format_check(check)
     if args.out:
@@ -494,8 +499,9 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument(
         "--rt-sched",
         choices=["on", "off"],
-        default="off",
-        help="the rt_sched value the run was launched with (brief 52); default off",
+        default=None,
+        help="the rt_sched value the run was launched with (brief 52); default: the value the "
+        "bag's host_facts.json records, else off",
     )
     se.set_defaults(func=cmd_session)
     h = sub.add_parser("host-facts", help="scheduling policy, CPU governor, load: read only")

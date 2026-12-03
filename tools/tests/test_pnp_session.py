@@ -815,3 +815,32 @@ def test_cli_host_facts_and_session_report_the_scheduling_check(tmp_path, monkey
     (tmp_path / "bad.json").write_text("{")
     assert cli.main([*args, "--host-facts", str(tmp_path / "bad.json"), "--rt-sched", "on"]) == 0
     assert json.loads(rep.read_text())["scheduling_check"]["verdict"] == "not recorded"
+
+
+def test_session_reads_the_host_facts_the_agent_wrote_into_the_bag(tmp_path, monkeypatch):
+    """PLAN_PNP2 P0: `hostfacts.py --out <bag>/host_facts.json --rt-sched on` (run by the app
+    agent on the Jetson host), then `session --bag <bag>` checks scheduling with no extra flags."""
+    from pnp_session import session_checks
+
+    sched = hostfacts.load_scheduling()
+    sp, pp = sched.safety_priority, sched.planner_priority
+    monkeypatch.setattr(
+        hostfacts,
+        "default_runner",
+        _runner_for(None, _fifo([(1, "FF", sp)]), _fifo([(3, "FF", pp)])),
+    )
+    bag = tmp_path / "bag"
+    bag.mkdir()
+    assert hostfacts.main(["--out", str(bag / hostfacts.BAG_FILE), "--rt-sched", "on"]) == 0
+    facts = json.loads((bag / hostfacts.BAG_FILE).read_text())
+    assert facts["rt_sched"] == "on"
+    assert (bag / "host_facts.txt").read_text().startswith("# host facts")
+
+    monkeypatch.setattr(session_checks, "run", lambda bags: ({"schema": "s", "bags": []}, "text\n"))
+    rep = tmp_path / "r.json"
+    assert cli.main(["session", "--bag", str(bag), "--out", str(rep)]) == 0
+    check = json.loads(rep.read_text())["scheduling_check"]
+    assert check["rt_sched"] == "on" and check["verdict"] == "as configured"
+    # an explicit --rt-sched still wins over the recorded value
+    assert cli.main(["session", "--bag", str(bag), "--out", str(rep), "--rt-sched", "off"]) == 0
+    assert json.loads(rep.read_text())["scheduling_check"]["verdict"] == "MISMATCH"

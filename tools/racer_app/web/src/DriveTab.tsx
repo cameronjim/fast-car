@@ -203,6 +203,19 @@ export function DriveTab() {
           onErrorBadge={toLogs}
         />
         <div class="sub center">Software stop. The RC kill knob always works.</div>
+        {d.state !== "idle" && (
+          <ActionButton
+            label="Mark"
+            icon="flag"
+            pendingLabel="Marking..."
+            successLabel="Marked"
+            block
+            ariaLabel="Mark this moment in the bag"
+            onAction={() => api.markRun()}
+            onErrorBadge={toLogs}
+          />
+        )}
+        {d.state !== "idle" && <div class="sub center">Mark: tap when the car clicks or wobbles; the session report puts it on the bag's time line.</div>}
       </Card>
     </div>
   );

@@ -15,8 +15,10 @@ Safety rules enforced in `_gate_drive`:
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
 import shutil
 import threading
 import time
@@ -43,6 +45,10 @@ log = logging.getLogger(__name__)
 #: node up, scheduling applied by rt_sched), and the file name in the bag folder.
 HOST_FACTS_DELAY_S = 15.0
 HOST_FACTS_FILE = "host_facts.json"
+#: PLAN_PNP2 P1: operator marks ("the car clicked here") of a run, in the bag folder it records.
+OPERATOR_MARKS_FILE = "operator_marks.json"
+#: The longest note a mark keeps.
+OPERATOR_MARK_NOTE_MAX = 80
 SNAPSHOT_TTL_S = 2.0  # a status poll costs about five docker CLI calls; share them
 HEARTBEAT_UNIT = "racer-heartbeat.service"
 GROWTH_WINDOW_S = 30.0  # the bag growth rate is averaged over this long
@@ -614,6 +620,30 @@ class Controller:
         except Exception as exc:  # noqa: BLE001 - a background timer must not die loudly
             log.warning("host facts not recorded: %s", exc)
             return None
+
+    def mark_operator(self, note: str = "", actor: str = "") -> dict[str, Any]:
+        """PLAN_PNP2 P1: the operator saw or heard something (a click, a wobble). Appends the wall
+        clock time and a short note to <bag>/operator_marks.json of the bag being recorded; the
+        session report places each mark on the bag's time line next to braking and steering
+        steps. Refused (409) when nothing is recording: a mark must belong to a logged run."""
+        name = self._recording_bag()
+        if name is None:
+            raise ActionError("nothing is recording: start a drive first", 409)
+        path = self.s.bags / name / OPERATOR_MARKS_FILE
+        clean = "".join(ch for ch in note if ch.isprintable())[:OPERATOR_MARK_NOTE_MAX]
+        with self._lock:
+            try:
+                marks = json.loads(path.read_text()) if path.is_file() else []
+                if not isinstance(marks, list):
+                    marks = []
+            except (OSError, ValueError):
+                marks = []
+            marks.append({"t_unix_s": time.time(), "note": clean})
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(marks, indent=1))
+            os.replace(tmp, path)
+        self._log("drive.mark", True, actor, f"mark {len(marks)} in {name}: {clean}")
+        return {"message": f"mark {len(marks)} recorded", "marks": len(marks), "bag": name}
 
     def _bag_finalized(self, name: str | None) -> str:
         """After the stack stopped: did the recorder close that bag (metadata.yaml is written last)."""

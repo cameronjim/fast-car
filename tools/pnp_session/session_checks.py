@@ -1490,6 +1490,45 @@ def markdown(doc: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: PLAN_PNP2 P1: the racer app's operator marks of a run, in its bag folder (wall clock seconds).
+OPERATOR_MARKS_FILE = "operator_marks.json"
+#: A braking episode or command drop this close to a mark is listed with it.
+MARK_NEAR_S = 1.0
+
+
+def read_marks(bag: Path) -> list[dict[str, Any]]:
+    """The operator marks of a bag folder ([] when there is no file or it is unreadable)."""
+    try:
+        marks = json.loads((Path(bag) / OPERATOR_MARKS_FILE).read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(marks, list):
+        return []
+    return [m for m in marks if isinstance(m, dict) and isinstance(m.get("t_unix_s"), (int, float))]
+
+
+def marks_block(d: SessionData, marks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each operator mark on the bag's time axis, with the braking episodes (motor current under
+    BRAKE_CURRENT_A) that start within MARK_NEAR_S of it and the planner command there."""
+    cur = np.asarray(d.mc_a, dtype=float)
+    braking = cur < BRAKE_CURRENT_A
+    starts = [d.mc_t[k] for k in range(len(cur)) if braking[k] and (k == 0 or not braking[k - 1])]
+    out = []
+    for m in marks:
+        t = float(m["t_unix_s"]) - d.t0_log_s
+        k = int(np.searchsorted(d.st_t, t)) if d.st_t else 0
+        cmd = d.st_cmd[min(k, len(d.st_cmd) - 1)] if d.st_cmd else None
+        out.append(
+            {
+                "t_s": t,
+                "note": str(m.get("note", "")),
+                "braking_near_s": [round(x - t, 2) for x in starts if abs(x - t) <= MARK_NEAR_S],
+                "cmd_mps": cmd,
+            }
+        )
+    return out
+
+
 def run(bags: Sequence[Path]) -> tuple[dict[str, Any], str]:
     """(report, text) of one or more bags."""
     docs = []
@@ -1500,6 +1539,15 @@ def run(bags: Sequence[Path]) -> tuple[dict[str, Any], str]:
             if not rep.complete:
                 text.append(f"NOTE: {rep.say()}")
         doc = analyse(d)
+        marks = marks_block(d, read_marks(Path(b)))
+        doc["operator_marks"] = marks
         docs.append(doc)
         text.append(markdown(doc))
+        if marks:
+            text.append("Operator marks (racer app), bag time:")
+            text += [
+                f"- {x['t_s']:.2f} s{' ' + x['note'] if x['note'] else ''}: braking episodes at "
+                f"{x['braking_near_s'] or 'none'} s from it, command {_n(x['cmd_mps'])} m/s"
+                for x in marks
+            ]
     return {"schema": SCHEMA, "bags": docs}, "\n".join(text)

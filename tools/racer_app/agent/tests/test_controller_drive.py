@@ -8,7 +8,12 @@ import time
 import pytest
 from fakes import healthy_ros
 from racer_agent import commands as cmd
-from racer_agent.controller import HOST_FACTS_DELAY_S, HOST_FACTS_FILE, ActionError
+from racer_agent.controller import (
+    HOST_FACTS_DELAY_S,
+    HOST_FACTS_FILE,
+    OPERATOR_MARKS_FILE,
+    ActionError,
+)
 from racer_agent.prefs import Prefs
 
 
@@ -963,3 +968,23 @@ def test_host_facts_follow_the_rt_sched_flag_and_never_raise(car):
 def test_gap_follow_takes_no_host_facts(car):
     car.controller.start_drive("gap_follow")
     assert not [d for d in car.deferred if d[0] == HOST_FACTS_DELAY_S]
+
+
+def test_operator_marks_go_into_the_recording_bag(car):
+    # PLAN_PNP2 P1: the operator's "it clicked here", on the bag's time line
+    import json
+
+    _, bag = _bag_and_script(car)
+    r = car.controller.mark_operator("click\n at the dip", actor="9.9.9.9")
+    assert r["marks"] == 1 and r["bag"] == bag.name
+    car.controller.mark_operator("x" * 200)
+    marks = json.loads((bag / OPERATOR_MARKS_FILE).read_text())
+    assert [m["note"] for m in marks] == ["click at the dip", "x" * 80]
+    assert marks[0]["t_unix_s"] <= marks[1]["t_unix_s"]
+    assert car.last_log()["action"] == "drive.mark"
+
+
+def test_an_operator_mark_needs_a_recording(env):
+    with pytest.raises(ActionError) as e:
+        env.controller.mark_operator("click")
+    assert e.value.status == 409 and "nothing is recording" in str(e.value)

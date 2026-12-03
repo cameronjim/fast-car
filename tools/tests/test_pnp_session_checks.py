@@ -948,3 +948,19 @@ def test_learning_block_reports_the_k7_margin_bound():
     assert ln["bound_mode"] == "margin" and ln["margin_bound_max"] == 1.1
     assert ln["margin_steps"][0]["down"] == 11
     assert sc.learning_block(_learning_data("laps_stored", 5, 5), 0.0, 120.0)["bound_mode"] is None
+
+
+def test_operator_marks_are_placed_on_the_bag_time_line(tmp_path):
+    # PLAN_PNP2 P1: the app's marks (wall clock) against braking episodes in the bag
+    import json
+
+    d = _learning_data("laps_stored", 5, 5)  # braking starts at 3, 28, 53 and 78 s
+    d.t0_log_s = 1000.0
+    (tmp_path / sc.OPERATOR_MARKS_FILE).write_text(
+        json.dumps([{"t_unix_s": 1028.4, "note": "click"}, {"t_unix_s": 1040.0}, {"bad": 1}])
+    )
+    marks = sc.marks_block(d, sc.read_marks(tmp_path))
+    assert [m["t_s"] for m in marks] == pytest.approx([28.4, 40.0])
+    assert marks[0]["braking_near_s"] == [-0.4] and marks[0]["note"] == "click"
+    assert marks[1]["braking_near_s"] == []
+    assert sc.read_marks(tmp_path / "none") == []

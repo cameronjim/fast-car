@@ -113,6 +113,10 @@ class ConfirmBody(Body):
     confirm: str
 
 
+class MarkBody(Body):
+    note: str = ""
+
+
 class BagBody(Body):
     name: str
     confirm: str
@@ -321,6 +325,10 @@ def create_app(
     @guarded.post("/drive/start")
     def drive_start(body: DriveBody, actor: str = Depends(need_auth)) -> dict[str, Any]:
         return ok(c.start_drive(actor=actor, **body.model_dump()))
+
+    @guarded.post("/drive/mark")
+    def drive_mark(body: MarkBody, actor: str = Depends(need_auth)) -> dict[str, Any]:
+        return ok(c.mark_operator(body.note, actor))
 
     @guarded.post("/park/{name}")
     def park(name: str, body: ParkBody, actor: str = Depends(need_auth)) -> dict[str, Any]:

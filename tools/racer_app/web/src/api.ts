@@ -314,6 +314,8 @@ export class Api {
   restartStack = () => this.call<ActionReply>("POST", "/api/stack/restart", {});
   startCameras = () => this.call<ActionReply>("POST", "/api/cameras/start");
   stopCameras = () => this.call<ActionReply>("POST", "/api/cameras/stop");
+  /** PLAN_PNP2 P1: an operator mark (a click, a wobble) into the bag being recorded. */
+  markRun = (note = "") => this.call<ActionReply>("POST", "/api/drive/mark", { note });
   startDrive = (b: {
     mode: string;
     profile?: string;

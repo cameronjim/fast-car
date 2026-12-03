@@ -1,4 +1,4 @@
-# Lap memory guidance to the planner (part D, phase P4), 10 Hz (lap_memory_node guidance_rate_hz).
+# Lap memory guidance to the planner (part D, phase P4), 2 Hz.
 std_msgs/Header header
 # The lap being driven now, 1 = first lap.
 uint32 lap_index

@@ -19,7 +19,8 @@ Inputs, as the node hands them over (attribute access, so the tests use plain na
 
 Warnings (`warnings`, a list of short names, also at the end of the log line): `counter_missed_2`
 when the camera counter's `/lap/status` says two or more laps in a row were missed (no crossing in
-the expected-line window, placed by odometry: PLAN_PNP P5).
+the expected-line window, placed by odometry: PLAN_PNP P5); `lap_not_stored` when the lap memory
+has stored fewer laps than it judged clean (PLAN_PNP2 P1; the log line shows `stored n/m`).
 
 Running counts: BLOCKED ticks and the largest solve over the last second, planner sample-count
 decreases and planner restarts (the cycle counter going back) since the monitor started, and the
@@ -93,6 +94,9 @@ WINDOW_S = 1.0
 #: PLAN_PNP P5: this many missed crossings in a row (the counter's `missed_streak`) is a warning.
 MISSED_STREAK_WARN = 2
 WARN_COUNTER_MISSED = "counter_missed_2"
+#: PLAN_PNP2 P1: a clean lap the lap memory did not store (it stopped learning silently on
+#: 2026-12-02: 3 and 2 of 20 laps stored).
+WARN_NOT_STORED = "lap_not_stored"
 
 
 def _num(x: Any) -> float | None:
@@ -219,6 +223,8 @@ class Monitor:
             "resets": len(resets),
             "last_reset": last_reset,
             "source_ready": d.get("source_ready"),
+            "stored": d.get("laps_stored", d.get("safe_set_laps")),
+            "clean": d.get("laps_clean"),
         }
         self._t["laps"] = now_s
 
@@ -289,6 +295,15 @@ class Monitor:
             and streak >= MISSED_STREAK_WARN
         ):
             warnings.append(WARN_COUNTER_MISSED)
+        stored, clean = self._laps.get("stored"), self._laps.get("clean")
+        if (
+            isinstance(stored, int)
+            and isinstance(clean, int)
+            and not isinstance(stored, bool)
+            and not isinstance(clean, bool)
+            and stored < clean
+        ):
+            warnings.append(WARN_NOT_STORED)
         return {
             "schema": SCHEMA,
             "t": now_s,
@@ -330,6 +345,13 @@ class Monitor:
         elif state == "DRIVING" and tm.get("slowing"):
             state += "(slowing)"
         binding = tm.get("conf_binding")
+        n_stored, n_clean = la.get("stored"), la.get("clean")
+        stored = (
+            ""
+            if n_stored is None and n_clean is None
+            else f" stored {'-' if n_stored is None else n_stored}/"
+            f"{'-' if n_clean is None else n_clean}"
+        )
         engages = " ".join(f"{k}:{v}" for k, v in snap["safety"]["engages"].items()) or "none"
         return (
             f"{state} v {f(p.get('speed_mps'))}/{f(p.get('cap_mps'))} cmd {f(p.get('cmd_mps'))} "
@@ -340,7 +362,7 @@ class Monitor:
             f"{'' if binding in (None, 'none') else f' ({binding})'} | perception "
             f"{pe.get('backend', '-')} {f(pe.get('latency_ms_p50'), '.1f')} ms | lap "
             f"{la.get('lap', '-')} {la.get('mode', '-')} cap {f(la.get('v_cap_mps'))} guide "
-            f"{f(g.get('v_cap_mps'))} resets {la.get('resets', '-')} missed "
+            f"{f(g.get('v_cap_mps'))}{stored} resets {la.get('resets', '-')} missed "
             f"{la.get('missed_gates', '-')} | counter {c.get('laps', '-')}"
             f"{'' if not c.get('missed_laps') else ' missed ' + str(c.get('missed_laps'))} sim "
             f"{f(c.get('similarity'))} | safety {engages} | stale "

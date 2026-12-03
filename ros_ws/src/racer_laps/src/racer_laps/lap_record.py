@@ -60,31 +60,41 @@ class LapRecorder:
     def __init__(self, min_clearance_clean_m: float) -> None:
         self.min_clearance_clean_m = float(min_clearance_clean_m)
         self._rows: list[tuple[float, ...]] = []
-        self._brakes = 0
-        self._obstacle_brakes = 0
-        self._non_driving = False
-        self._min_clearance = math.inf
-        self._clearance_seen = False
+        #: (t_s, obstacle) per brake and (t_s, state, clearance) per planner status, so a lap can
+        #: be split at its crossing time after the event arrives (PLAN_PNP2 P1). t_s is NaN when
+        #: the caller has no time yet; such notes stay with the lap that is open when they came.
+        self._brake_notes: list[tuple[float, bool]] = []
+        self._planner_notes: list[tuple[float, int, float]] = []
 
-    def note_brake(self, obstacle: bool = True) -> None:
+    def note_brake(self, obstacle: bool = True, t_s: float = math.nan) -> None:
         """A safety event with phase ENGAGE and severity BRAKE happened during this lap.
         `obstacle` is True for the obstacle gate (ttc, ttc_reverse), False for the timing gates
         (watchdog, rate_limit): both count in `brake_count`, only the first makes the lap
-        unclean."""
-        self._brakes += 1
-        if obstacle:
-            self._obstacle_brakes += 1
+        unclean. `t_s`: when, in the clock of the samples (for a split at the crossing)."""
+        self._brake_notes.append((float(t_s), bool(obstacle)))
 
-    def note_planner(self, state: int, clearance_m: float) -> None:
+    def note_planner(self, state: int, clearance_m: float, t_s: float = math.nan) -> None:
         """Every planner status message (50 Hz), not only the ones at pose samples. Any state but
         DRIVING makes the lap unclean: NO_SCAN, NO_ODOM, BLOCKED (5), FAULT, and RECOVERING (7),
         the car backing out of a stuck pose. Low track confidence alone does not (it is still
-        DRIVING)."""
-        if state != STATE_DRIVING:
-            self._non_driving = True
-        if math.isfinite(clearance_m):
-            self._clearance_seen = True
-            self._min_clearance = min(self._min_clearance, clearance_m)
+        DRIVING). `t_s` as for `note_brake`."""
+        self._planner_notes.append((float(t_s), int(state), float(clearance_m)))
+
+    @property
+    def _brakes(self) -> int:
+        return len(self._brake_notes)
+
+    @property
+    def _obstacle_brakes(self) -> int:
+        return sum(1 for _, obstacle in self._brake_notes if obstacle)
+
+    @property
+    def _non_driving(self) -> bool:
+        return any(state != STATE_DRIVING for _, state, _ in self._planner_notes)
+
+    def _min_clearance_or_nan(self) -> float:
+        finite = [c for _, _, c in self._planner_notes if math.isfinite(c)]
+        return min(finite) if finite else math.nan
 
     def add_sample(
         self,
@@ -133,10 +143,31 @@ class LapRecorder:
         length_m: float,
         cap_mps: float,
         missed_gate: bool = False,
+        t_split_s: float = math.nan,
+        station_shift_m: float = 0.0,
     ) -> LapRecord:
-        """Close the lap, return its record and start an empty one."""
+        """Close the lap, return its record and start the next one.
+
+        Without `t_split_s` the next lap starts empty (the lap closed when its crossing was seen).
+        With `t_split_s` (PLAN_PNP2 P1: an external lap event arrives after the crossing, up to a
+        quarter lap late) only the samples and notes stamped at or before it close this lap; the
+        later ones start the next lap, their stations moved back by `station_shift_m` (this lap's
+        length: they were measured from this lap's start, the next lap starts at the crossing).
+        Notes without a time stay with this lap."""
+        split = math.isfinite(t_split_s)
+        carry_rows: list[tuple[float, ...]] = []
+        carry_brakes: list[tuple[float, bool]] = []
+        carry_planner: list[tuple[float, int, float]] = []
+        if split:
+            keep = [r for r in self._rows if not r[0] > t_split_s]
+            carry_rows = [(*r[:9], r[9] - station_shift_m) for r in self._rows if r[0] > t_split_s]
+            self._rows = keep
+            carry_brakes = [n for n in self._brake_notes if n[0] > t_split_s]
+            self._brake_notes = [n for n in self._brake_notes if not n[0] > t_split_s]
+            carry_planner = [n for n in self._planner_notes if n[0] > t_split_s]
+            self._planner_notes = [n for n in self._planner_notes if not n[0] > t_split_s]
         a = np.array(self._rows, dtype=float).reshape(-1, 10)
-        min_clearance = self._min_clearance if self._clearance_seen else math.nan
+        min_clearance = self._min_clearance_or_nan()
         drive_clean = lap_is_clean(
             self._obstacle_brakes, self._non_driving, min_clearance, self.min_clearance_clean_m
         )
@@ -164,10 +195,7 @@ class LapRecorder:
             missed_gate=missed_gate,
             drive_clean=drive_clean,
         )
-        self._rows = []
-        self._brakes = 0
-        self._obstacle_brakes = 0
-        self._non_driving = False
-        self._min_clearance = math.inf
-        self._clearance_seen = False
+        self._rows = carry_rows
+        self._brake_notes = carry_brakes
+        self._planner_notes = carry_planner
         return record

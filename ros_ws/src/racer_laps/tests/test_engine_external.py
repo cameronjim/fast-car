@@ -339,8 +339,21 @@ def test_a_brake_in_the_latency_window_is_counted_in_exactly_one_lap() -> None:
     r2 = rig.event(2 * LAP_M, 2)
     assert r2 is not None
     assert r1.obstacle_brakes + r2.obstacle_brakes == 1
-    assert (r1.obstacle_brakes, r2.obstacle_brakes) == (1, 0)  # the closing lap has it
-    assert not r1.clean and r2.clean
+    # PLAN_PNP2 P1: the brake came after the crossing, so it is the next lap's (the lap is split
+    # at the crossing time, not at the event's arrival); before P1 the closing lap had it
+    assert (r1.obstacle_brakes, r2.obstacle_brakes) == (0, 1)
+    assert r1.clean and not r2.clean
+
+
+def test_a_brake_just_before_the_crossing_stays_with_the_closing_lap() -> None:
+    rig = EngineRig()
+    rig.drive_until(LAP_M - 0.1)
+    rig.mem.on_safety_event(0, 2, "ttc")
+    rig.drive_until(LAP_M + 0.1)
+    r1 = rig.event(LAP_M, 1, latency_s=0.26)
+    r2 = rig.event(2 * LAP_M, 2)
+    assert r1 is not None and r2 is not None
+    assert (r1.obstacle_brakes, r2.obstacle_brakes) == (1, 0)
 
 
 def test_a_brake_after_the_arrival_belongs_to_the_next_lap() -> None:

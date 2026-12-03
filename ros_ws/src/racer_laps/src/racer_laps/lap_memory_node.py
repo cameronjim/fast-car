@@ -876,6 +876,11 @@ class LapMemoryNode(Node):
             self.get_logger().warn(
                 f"lap memory reset after lap {r.lap_index}: {self._mem.resets[-1][1]}"
             )
+        if r.clean and not r.stored and r.store_reason:
+            self.get_logger().warn(
+                f"lap {r.lap_index} is clean but NOT stored in the lap memory: {r.store_reason}"
+                + (f" (coverage {r.coverage:.2f})" if math.isfinite(r.coverage) else "")
+            )
         if self._external and r.missed_gate:
             doubtful = self._mem.status().get("doubtful_laps") or []
             why = doubtful[-1]["reasons"] if doubtful else []  # type: ignore[index]

@@ -72,6 +72,7 @@ TOPIC_DRIVE_RAW = "/drive_raw"
 TOPIC_TIMING = "/pnp/planner/timing"
 TOPIC_GUIDANCE = "/pnp/lap/guidance"
 TOPIC_ROSOUT = "/rosout"
+TOPIC_MOTOR_CURRENT = "/telemetry/vesc/current_motor_a"
 TOPICS = (
     TOPIC_PLANNER,
     TOPIC_PNP_EVENT,
@@ -84,7 +85,12 @@ TOPICS = (
     TOPIC_TIMING,
     TOPIC_GUIDANCE,
     TOPIC_ROSOUT,
+    TOPIC_MOTOR_CURRENT,
 )
+
+#: PLAN_PNP2 P1: motor current under this is active (regenerative) braking; an episode is a run of
+#: such samples (the click of 2026-12-02 matched 1.2 episodes per lap ccw against 0.3 cw).
+BRAKE_CURRENT_A = -1.0
 
 STATE_DRIVING = 1
 STATE_BLOCKED = 5
@@ -232,6 +238,8 @@ class SessionData:
     # the lap node: events (arrival, record) and status JSON (arrival, dict)
     pnp_events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
     pnp_status: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+    mc_t: list[float] = field(default_factory=list)
+    mc_a: list[float] = field(default_factory=list)
     # the camera's events (arrival, dict, with crossing_s on the bag axis)
     cam_events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
     # /safety/events: arrival, severity, phase, source, detail
@@ -346,6 +354,9 @@ def data_from_messages(
             out.od_t.append(t)
             out.od_stamp.append(stamp - out.t0_log_s if stamp > 0.0 else t)
             out.od_v.append(float(m.twist.twist.linear.x))
+        elif topic == TOPIC_MOTOR_CURRENT:
+            out.mc_t.append(t)
+            out.mc_a.append(float(m.data))
         elif topic == TOPIC_DRIVE_RAW:
             stamp = _stamp_s(m.header.stamp)
             out.dr_t.append(t)
@@ -1014,6 +1025,40 @@ def lap_resets(d: SessionData, a: float, b: float) -> list[dict[str, Any]]:
     return out
 
 
+def learning_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
+    """PLAN_PNP2 P1: what the lap memory learned in the run, and active braking per lap.
+
+    From the lap node's last status in the run: laps stored (`laps_stored`, or `safe_set_laps` on
+    a pre-P1 node), clean laps (`laps_clean`, else the clean lap node events of the run), the laps
+    not stored with their reasons, the event latency. `fail` when clean laps were not stored: the
+    2026-12-02 runs stored 3 and 2 of 20 and nothing said so."""
+    last: dict[str, Any] | None = None
+    for t, st in d.pnp_status:
+        if a - 1.0 <= t <= b + 2.0:
+            last = st
+    clean_events = sum(1 for t, e in d.pnp_events if a <= t <= b + 2.0 and e["clean"])
+    stored = None if last is None else last.get("laps_stored", last.get("safe_set_laps"))
+    clean = None if last is None else last.get("laps_clean", clean_events)
+    i, j = np.searchsorted(d.mc_t, a), np.searchsorted(d.mc_t, b, side="right")
+    cur = np.asarray(d.mc_a[i:j], dtype=float)
+    braking = cur < BRAKE_CURRENT_A
+    episodes = int(np.sum(braking[1:] & ~braking[:-1]) + (1 if braking.size and braking[0] else 0))
+    laps_run = sum(1 for t, _ in d.pnp_events if a <= t <= b + 2.0)
+    return {
+        "laps_stored": stored,
+        "laps_clean": clean,
+        "not_stored": [] if last is None else list(last.get("not_stored") or []),
+        "last_store_reason": None if last is None else last.get("last_store_reason"),
+        "event_latency_s_max": None if last is None else last.get("event_latency_s_max"),
+        "fail": bool(
+            isinstance(stored, int) and isinstance(clean, int) and clean > 0 and stored < clean
+        ),
+        "braking_episodes": episodes if cur.size else None,
+        "braking_per_lap": (episodes / laps_run) if cur.size and laps_run else None,
+        "motor_current_p1_a": _pct(cur.tolist(), 1.0) if cur.size else None,
+    }
+
+
 _NUMBER = re.compile(r"(?<![A-Za-z_\d.])[-+]?\d+(?:\.\d+)?")
 
 
@@ -1112,6 +1157,7 @@ def run_block(
         "sample_changes": sample_changes(d, a, b),
         "track": track_quality(d, a, b),
         "lap_resets": lap_resets(d, a, b),
+        "learning": learning_block(d, a, b),
         "stop_check": stop_check(d, a, b),
     }
 
@@ -1320,6 +1366,26 @@ def markdown(doc: dict[str, Any]) -> str:
             )
         else:
             lines.append("Missed crossings: none.")
+        ln = r.get("learning") or {}
+        if ln.get("laps_stored") is not None:
+            ns = ", ".join(f"lap {x.get('lap')} {x.get('reason')}" for x in ln["not_stored"])
+            lines.append(
+                f"{'FAIL ' if ln['fail'] else ''}Lap memory: stored {ln['laps_stored']} of "
+                f"{ln['laps_clean']} clean laps"
+                + (f" (not stored: {ns})" if ns else "")
+                + (
+                    f", event latency max {_n(ln['event_latency_s_max'])} s"
+                    if ln.get("event_latency_s_max") is not None
+                    else ""
+                )
+                + "."
+            )
+        if ln.get("braking_episodes") is not None:
+            lines.append(
+                f"Active braking (motor current under {BRAKE_CURRENT_A:.0f} A): "
+                f"{ln['braking_episodes']} episodes, {_n(ln['braking_per_lap'])} per lap, "
+                f"current p1 {_n(ln['motor_current_p1_a'])} A."
+            )
         lines.append("")
         if r["blips"]:
             lines.append("Blips (short BLOCKED while driving):")

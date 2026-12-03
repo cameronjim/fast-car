@@ -2,7 +2,8 @@
 # Jetson load bench (docs/research/PLAN_PNP2.md P2): the MPPI solve time the car really gets.
 #
 #   tools/jetson_load_bench.sh [--bundle DIR] [--container NAME] [--samples 512] [--solves 3000]
-#     [--repeats 3] [--label TEXT] [--pin CPU] [--exact-mlp] [--no-k6] [--no-rt] [--stress N]
+#     [--repeats 3] [--label TEXT] [--threads 1] [--pin CPUS] [--exact-mlp] [--no-k6] [--no-rt]
+#     [--stress N]
 #
 # Run on the Jetson with car-stack up on the stand (cameras, LiDAR and the recorder running) and NO
 # driving launch: the script refuses while a planner is in the graph. By default it measures what
@@ -14,7 +15,8 @@
 #   * the scenes with the gate and the lap profile, plus the planner's own solve() path;
 #   * no synthetic load: the stack's sensors and recorder are the load.
 # --stress N adds N busy threads (the old --background-load), labelled as an overload diagnostic.
-# --no-rt runs SCHED_OTHER; --no-k6 leaves the planner parameters at the solver defaults;
+# --threads N splits each solve across N threads (PLAN_PNP2 P3, planner parameter solve_threads);
+# --pin CPUS (3 or 2,3,4) pins the bench and its threads. --no-rt runs SCHED_OTHER; --no-k6 leaves the planner parameters at the solver defaults;
 # --exact-mlp drops --fast-mlp --float32-mlp. --fast-mlp and --float32-mlp are accepted (default).
 #
 # PASS needs every repeat to exit 0 from mppi_bench with --max-over-15 0: every scene's solve p99
@@ -34,6 +36,7 @@ SOLVES=3000
 REPEATS=3
 LABEL="stand"
 PIN=""
+THREADS=1
 MLP_FLAGS=" --fast-mlp --float32-mlp"
 K6=1
 RT=1
@@ -41,7 +44,7 @@ STRESS=0
 DOCKER="${DOCKER:-docker}"
 
 usage() {
-  sed -n '3,5p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 int_arg() {
@@ -61,7 +64,11 @@ while [ $# -gt 0 ]; do
       LABEL="${2:?--label needs text}"
       case "$LABEL" in *[!A-Za-z0-9+._-]*) echo "jetson_load_bench: --label: letters, digits and + . _ - only" >&2; exit 2 ;; esac
       shift 2 ;;
-    --pin) int_arg "$1" "${2:-}"; PIN="$2"; shift 2 ;;
+    --pin)
+      PIN="${2:-}"
+      case "$PIN" in ''|,*|*,|*,,*|*[!0-9,]*) echo "jetson_load_bench: --pin needs a CPU list such as 3 or 2,3,4" >&2; exit 2 ;; esac
+      shift 2 ;;
+    --threads) int_arg "$1" "${2:-}"; THREADS="$2"; shift 2 ;;
     --stress) int_arg "$1" "${2:-}"; STRESS="$2"; shift 2 ;;
     --exact-mlp) MLP_FLAGS=""; shift ;;
     --fast-mlp|--float32-mlp) shift ;;
@@ -71,8 +78,8 @@ while [ $# -gt 0 ]; do
     *) echo "jetson_load_bench: unknown argument $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-if [ "$REPEATS" -lt 1 ] || [ "$SOLVES" -lt 1 ]; then
-  echo "jetson_load_bench: --repeats and --solves must be at least 1" >&2
+if [ "$REPEATS" -lt 1 ] || [ "$SOLVES" -lt 1 ] || [ "$THREADS" -lt 1 ]; then
+  echo "jetson_load_bench: --repeats, --solves and --threads must be at least 1" >&2
   exit 2
 fi
 
@@ -126,14 +133,14 @@ STRESS_FLAG=""
 
 in_container "mkdir -p '$OUT' && {
   echo '# jetson_load_bench $STAMP label $LABEL'
-  echo 'bundle: $BUNDLE samples $SAMPLES solves $SOLVES repeats $REPEATS rt $RT k6 $K6 stress $STRESS pin ${PIN:-none} mlp:${MLP_FLAGS:- exact}'
+  echo 'bundle: $BUNDLE samples $SAMPLES threads $THREADS solves $SOLVES repeats $REPEATS rt $RT k6 $K6 stress $STRESS pin ${PIN:-none} mlp:${MLP_FLAGS:- exact}'
   echo '## sched_rt_runtime_us'; cat /proc/sys/kernel/sched_rt_runtime_us 2>/dev/null || echo unknown
   echo '## thermal (millidegrees C)'
   for z in /sys/class/thermal/thermal_zone*; do echo \"\$(cat \$z/type 2>/dev/null) \$(cat \$z/temp 2>/dev/null)\"; done
   echo '## bundle sha256'; (cd '$BUNDLE' && find . -type f | sort | xargs sha256sum)
   echo '## top'; top -b -n 1 | head -25
 } > '$OUT/host.txt' 2>&1" || true
-echo "bench: label $LABEL; bundle $BUNDLE; samples $SAMPLES; solves $SOLVES x $REPEATS; rt $([ "$RT" = 1 ] && echo 'FIFO 40' || echo off); period 20 ms; k6 $([ "$K6" = 1 ] && echo on || echo off); mlp:${MLP_FLAGS:- exact}; stress $STRESS"
+echo "bench: label $LABEL; bundle $BUNDLE; samples $SAMPLES; threads $THREADS; solves $SOLVES x $REPEATS; rt $([ "$RT" = 1 ] && echo 'FIFO 40' || echo off); period 20 ms; k6 $([ "$K6" = 1 ] && echo on || echo off); mlp:${MLP_FLAGS:- exact}; stress $STRESS"
 [ "$STRESS" -gt 0 ] && echo "bench: OVERLOAD DIAGNOSTIC ($STRESS busy threads): not the car's load"
 echo "bench: output $OUT (in the container)"
 
@@ -141,7 +148,7 @@ worst=0
 for r in $(seq 1 "$REPEATS"); do
   echo "=== repeat $r of $REPEATS"
   set +e
-  in_container "$ROS && ${CHRT}ros2 run racer_planner mppi_bench --bundle '$BUNDLE' --samples $SAMPLES --solves $SOLVES --period-ms 20 --scenes lap --max-over-15 0 --report-json '$OUT/repeat-$r.json'$MLP_FLAGS$PARAMS$PIN_FLAG$STRESS_FLAG"
+  in_container "$ROS && ${CHRT}ros2 run racer_planner mppi_bench --bundle '$BUNDLE' --samples $SAMPLES --solves $SOLVES --threads $THREADS --period-ms 20 --scenes lap --max-over-15 0 --report-json '$OUT/repeat-$r.json'$MLP_FLAGS$PARAMS$PIN_FLAG$STRESS_FLAG"
   code=$?
   set -e
   case "$code" in

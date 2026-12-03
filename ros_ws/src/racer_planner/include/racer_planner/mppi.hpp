@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "racer_planner/distance_field.hpp"
@@ -18,6 +19,7 @@
 #include "racer_planner/rng.hpp"
 #include "racer_planner/speed_set.hpp"
 #include "racer_planner/vehicle_geometry.hpp"
+#include "racer_planner/worker_pool.hpp"
 
 namespace racer_planner {
 
@@ -107,6 +109,10 @@ struct MppiParams {
   double w_gate_barrier = 0.0;
   double gate_barrier_margin = 1.1;
   int gate_barrier_steps = 6;
+  // PLAN_PNP2 P3: threads the rollouts are split across, the solving thread included (planner
+  // parameter solve_threads, default 1). Any count gives the same SolveOutput, bit for bit: the
+  // threads only fill each sample's cost, and every reduction runs afterwards in index order.
+  int solve_threads = 1;
   // gate_barrier_predicted (K5, default false): on steps 1 and later the barrier judges the
   // in-path distance from the PREDICTED pose of that step, by marching the commanded arc in the
   // planner's distance field until a forward footprint circle is within the gate's corridor
@@ -262,6 +268,9 @@ void smooth_steering_3tap(Control* seq, int n);
 
 class MppiSolver {
  public:
+  ~MppiSolver();
+  MppiSolver(const MppiSolver&) = delete;
+  MppiSolver& operator=(const MppiSolver&) = delete;
   MppiSolver(const MppiParams& params, const DynamicsModel& model, const VehicleGeometry& geometry,
              int max_samples);
 
@@ -289,6 +298,7 @@ class MppiSolver {
   // for tests.
   const std::vector<Control>& samples_buffer() const { return v_; }
   int horizon() const { return horizon_; }
+  int solve_threads() const;
 
   // Cost of one control sequence of horizon_steps controls (for tests and diagnostics).
   double evaluate_sequence(const SolveInput& in, const Control* seq, CostBreakdown* out) const;
@@ -349,6 +359,7 @@ class MppiSolver {
   std::vector<Control> u_new_;
   std::vector<Control> probe_;  // the limiter probe sequence
   std::vector<Pose2> plan_;
+  std::unique_ptr<WorkerPool> pool_;  // null for one thread
 };
 
 }  // namespace racer_planner

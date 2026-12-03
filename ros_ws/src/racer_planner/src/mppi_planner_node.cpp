@@ -274,6 +274,10 @@ class MppiPlannerNode : public rclcpp::Node {
     mp.samples = samples;
     cfg.max_samples = static_cast<int>(declare_int("max_samples", 768, kMinSamples, kMaxSamples,
                                                    "Solver capacity, at least samples."));
+    mp.solve_threads = static_cast<int>(declare_int(
+        "solve_threads", 1, 1, WorkerPool::kMaxThreads,
+        "Threads the rollouts are split across, the solving thread included (PLAN_PNP2 P3); any "
+        "count gives the same plan bit for bit."));
     mp.sigma_speed_mps =
         declare_double("sigma_speed_mps", mp.sigma_speed_mps, 0.0, 2.0, "Speed noise std (m/s).");
     mp.sigma_steering_rad = declare_double("sigma_steering_rad", mp.sigma_steering_rad, 0.0, 1.0,

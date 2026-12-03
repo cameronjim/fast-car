@@ -47,9 +47,10 @@ struct Armed {
 
 }  // namespace
 
-TEST(PlannerNoAlloc, SolveAndPublishNeverAllocateAfterWarmUp) {
+static void check_solve_and_publish_never_allocate(int solve_threads) {
   PlannerConfig cfg = small_config(0.6);
   cfg.logic.start_ticks = 10;
+  cfg.mppi.solve_threads = solve_threads;
   Rig r(cfg, 0.23);
   // the track is built once; only its stamp moves (building one allocates, outside the window)
   LocalTrackData track = good_track(0.0);
@@ -150,6 +151,16 @@ TEST(PlannerNoAlloc, SolveAndPublishNeverAllocateAfterWarmUp) {
   EXPECT_GT(bunched, 100);
   EXPECT_GT(other, 20);
   EXPECT_GE(stale, 5);
+}
+
+TEST(PlannerNoAlloc, SolveAndPublishNeverAllocateAfterWarmUp) {
+  check_solve_and_publish_never_allocate(1);
+}
+
+// PLAN_PNP2 P3: the worker pool is built with the solver; a solve on three threads allocates
+// nothing either (the workers' wake-up and join use a mutex and condition variables only).
+TEST(PlannerNoAlloc, SolveOnThreeThreadsNeverAllocatesAfterWarmUp) {
+  check_solve_and_publish_never_allocate(3);
 }
 
 TEST(PlannerNoAlloc, TheCounterWorks) {

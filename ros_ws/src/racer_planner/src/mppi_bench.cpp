@@ -13,7 +13,10 @@
 // PLAN_PNP2 P2, to measure what the car does:
 // --period-ms P releases one solve every P ms at absolute times (the planner's 50 Hz timer is 20),
 //   instead of back to back; a solve that runs past the next release skips it, counted as missed.
-// --pin CPU pins the bench thread to one CPU (Linux).
+// --pin CPUS pins the bench (and its solve threads, which inherit the mask) to a CPU list such as
+//   3 or 2,3,4 (Linux).
+// --threads N splits each solve's rollouts across N threads, the solving thread included
+//   (MppiParams::solve_threads, planner parameter solve_threads; PLAN_PNP2 P3).
 // --mppi-param KEY=VALUE sets one MppiParams field by its planner node parameter name, so the
 //   bench can run the profile the car runs (tools/jetson_load_bench.sh --k6 passes the D v1 K6
 //   planner parameters from pnp.launch.py); an unknown key is refused.
@@ -54,13 +57,14 @@ using namespace racer_planner;
 
 namespace {
 void usage() {
-  std::fprintf(stderr,
-               "usage: mppi_bench --bundle DIR [--samples 512] [--solves 2000] [--horizon 30]\n"
-               "                  [--speed 0.6] [--budget-ms 12] [--field-budget-ms 3]\n"
-               "                  [--background-threads 0 | --background-load] [--fast-mlp] "
-               "[--float32-mlp]\n"
-               "                  [--period-ms 0] [--pin CPU] [--mppi-param KEY=VALUE ...]\n"
-               "                  [--scenes all|lap] [--report-json FILE] [--max-over-15 N]\n");
+  std::fprintf(
+      stderr,
+      "usage: mppi_bench --bundle DIR [--samples 512] [--solves 2000] [--horizon 30]\n"
+      "                  [--speed 0.6] [--budget-ms 12] [--field-budget-ms 3]\n"
+      "                  [--background-threads 0 | --background-load] [--fast-mlp] "
+      "[--float32-mlp]\n"
+      "                  [--period-ms 0] [--pin CPUS] [--threads 1] [--mppi-param KEY=VALUE ...]\n"
+      "                  [--scenes all|lap] [--report-json FILE] [--max-over-15 N]\n");
 }
 
 //: The p99 aim and the solve time at which the planner halves its samples (PLAN_PNP2 P2).
@@ -200,7 +204,9 @@ int main(int argc, char** argv) {
   int samples = 512, solves = 2000, horizon = 30, background_threads = 0;
   bool fast_mlp = false, float32_mlp = false;
   double speed = 0.6, budget_ms = 12.0, field_budget_ms = 3.0, period_ms = 0.0;
-  int pin_cpu = -1, max_over_halve = -1;
+  int max_over_halve = -1, threads = 1;
+  std::string pin_list;
+  std::vector<int> pin_cpus;
   bool lap_scenes_only = false;
   std::string report_json;
   std::vector<std::string> mppi_kv;
@@ -230,9 +236,24 @@ int main(int argc, char** argv) {
       float32_mlp = true;
     else if (!std::strcmp(argv[i], "--period-ms"))
       period_ms = std::atof(next());
-    else if (!std::strcmp(argv[i], "--pin"))
-      pin_cpu = std::atoi(next());
-    else if (!std::strcmp(argv[i], "--mppi-param"))
+    else if (!std::strcmp(argv[i], "--threads"))
+      threads = std::atoi(next());
+    else if (!std::strcmp(argv[i], "--pin")) {
+      pin_list = next();
+      std::size_t a = 0;
+      while (a <= pin_list.size()) {
+        const std::size_t b = std::min(pin_list.find(',', a), pin_list.size());
+        const std::string one = pin_list.substr(a, b - a);
+        char* end = nullptr;
+        const long c = std::strtol(one.c_str(), &end, 10);
+        if (one.empty() || *end != '\0' || c < 0 || c > 1023) {
+          usage();
+          return 2;
+        }
+        pin_cpus.push_back(static_cast<int>(c));
+        a = b + 1;
+      }
+    } else if (!std::strcmp(argv[i], "--mppi-param"))
       mppi_kv.emplace_back(next());
     else if (!std::strcmp(argv[i], "--max-over-15"))
       max_over_halve = std::atoi(next());
@@ -253,25 +274,26 @@ int main(int argc, char** argv) {
   }
   if (bundle.empty() || solves < 1 || background_threads < 0 || background_threads > 256 ||
       samples < kMinSamples || samples > kMaxSamples || !(period_ms >= 0.0) || period_ms > 1000.0 ||
-      pin_cpu < -1 || max_over_halve < -1) {
+      max_over_halve < -1 || threads < 1 || threads > WorkerPool::kMaxThreads) {
     usage();
     return 2;
   }
   std::string why;
   MppiParams overrides;  // the --mppi-param fields, over the MppiParams defaults
+  overrides.solve_threads = threads;
   for (const auto& kv : mppi_kv) {
     if (!apply_mppi_param(kv, &overrides, &why)) {
       std::fprintf(stderr, "mppi_bench: %s\n", why.c_str());
       return 2;
     }
   }
-  if (pin_cpu >= 0) {
+  if (!pin_cpus.empty()) {
 #ifdef __linux__
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(pin_cpu, &set);
+    for (int c : pin_cpus) CPU_SET(c, &set);
     if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
-      std::fprintf(stderr, "mppi_bench: cannot pin to CPU %d\n", pin_cpu);
+      std::fprintf(stderr, "mppi_bench: cannot pin to CPUs %s\n", pin_list.c_str());
       return 2;
     }
 #else
@@ -391,9 +413,10 @@ int main(int argc, char** argv) {
           : "none");
   std::printf("mppi_bench: golden rollouts max abs error %.3e\n",
               loaded.bundle->golden_max_abs_error);
+  std::printf("mppi_bench: solve threads %d\n", threads);
   std::printf("mppi_bench: period %s, pin %s, mppi params %zu, scenes %s\n",
               period_ns > 0 ? (std::to_string(period_ms) + " ms").c_str() : "none (back to back)",
-              pin_cpu >= 0 ? std::to_string(pin_cpu).c_str() : "none", mppi_kv.size(),
+              pin_list.empty() ? "none" : pin_list.c_str(), mppi_kv.size(),
               lap_scenes_only ? "lap" : "all");
   for (const auto& kv : mppi_kv) std::printf("mppi_bench: mppi param %s\n", kv.c_str());
   // Run `n` solves through `solve_once`, paced when --period-ms is set; the first `warm` are not
@@ -611,10 +634,11 @@ int main(int argc, char** argv) {
                  loaded.bundle->model_id.c_str());
     std::fprintf(f,
                  "  \"samples\": %d,\n  \"horizon\": %d,\n  \"solves\": %d,\n"
-                 "  \"period_ms\": %.3f,\n  \"pin_cpu\": %d,\n  \"background_threads\": %d,\n"
+                 "  \"threads\": %d,\n  \"period_ms\": %.3f,\n  \"pin_cpus\": \"%s\",\n  "
+                 "\"background_threads\": %d,\n"
                  "  \"fast_mlp\": %s,\n  \"float32_mlp\": %s,\n  \"budget_ms\": %.3f,\n"
                  "  \"over_budget\": %s,\n  \"mppi_params\": [",
-                 samples, horizon, solves, period_ms, pin_cpu, background_threads,
+                 samples, horizon, solves, threads, period_ms, pin_list.c_str(), background_threads,
                  fast_mlp ? "true" : "false", float32_mlp ? "true" : "false", budget_ms,
                  over_budget ? "true" : "false");
     for (std::size_t i = 0; i < mppi_kv.size(); ++i)

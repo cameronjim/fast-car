@@ -50,13 +50,15 @@ add_library(racer_planner_core
   src/gate_predictor.cpp
   src/lap_profile.cpp
   src/mppi.cpp
+  src/worker_pool.cpp
   src/planner_logic.cpp
   src/planner.cpp
 )
 target_include_directories(racer_planner_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
-target_link_libraries(racer_planner_core PUBLIC yaml-cpp)
+find_package(Threads REQUIRED)
+target_link_libraries(racer_planner_core PUBLIC yaml-cpp Threads::Threads)
 
 # -- Generated vehicle_params binding, same recipe as racer_control (never committed) -----------
 get_filename_component(RACER_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
@@ -183,7 +185,7 @@ if(BUILD_TESTING)
   # The solve / publish split on real threads (run under ThreadSanitizer for the race check) and
   # the no-heap-allocation check (its own binary: it replaces the global operator new).
   find_package(Threads REQUIRED)
-  foreach(t test_planner_threads test_planner_noalloc)
+  foreach(t test_planner_threads test_planner_noalloc test_mppi_threads)
     ament_add_gtest(${t} test/${t}.cpp TIMEOUT 120)
     add_dependencies(${t} racer_planner_generate_vehicle_params)
     target_include_directories(${t} PRIVATE "${RACER_GENERATED_DIR}" src test)

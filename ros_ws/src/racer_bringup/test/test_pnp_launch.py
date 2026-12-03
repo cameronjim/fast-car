@@ -129,6 +129,7 @@ def test_argument_defaults() -> None:
         "lap_gate_ratio": "0.85",
         "monitor": "true",
         "params_file": "",
+        "solve_threads": "1",
     }
     assert declared["profile"].choices == ["none", "prototype", "lean"]
     assert declared["monitor"].choices == ["true", "false"]
@@ -398,6 +399,33 @@ def test_dynamics_mlp_float32_bad_value_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     with pytest.raises(RuntimeError):
         m._make_actions(_context(dynamics_mlp_float32="yes"))
+
+
+def test_solve_threads_default_adds_nothing_and_a_count_reaches_the_planner(monkeypatch) -> None:
+    # PLAN_PNP2 P3: 1 (every profile's default until the stand table) passes nothing
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    for ctx in (_context(), _context(solve_threads="1")):
+        planner = next(
+            a for a in m._make_actions(ctx) if getattr(a, "node_package", "") == "racer_planner"
+        )
+        assert m.SOLVE_THREADS_PARAM not in _flat_params(planner)
+    actions = m._make_actions(_context(solve_threads="3"))
+    planner = next(a for a in actions if getattr(a, "node_package", "") == "racer_planner")
+    assert _flat_params(planner)[m.SOLVE_THREADS_PARAM] == 3
+    for bad in ("0", "7", "two", "1.5", "-1", ""):
+        with pytest.raises(RuntimeError):
+            m._make_actions(_context(solve_threads=bad))
+
+
+def test_the_launch_and_the_planner_agree_on_solve_threads() -> None:
+    src = (_LAUNCH_DIR.parents[1] / "racer_planner" / "src" / "mppi_planner_node.cpp").read_text()
+    assert '"solve_threads", 1, 1, WorkerPool::kMaxThreads' in src
+    hpp = (
+        _LAUNCH_DIR.parents[1] / "racer_planner" / "include" / "racer_planner" / "worker_pool.hpp"
+    ).read_text()
+    k_max = int(re.search(r"kMaxThreads = (\d+);", hpp).group(1))
+    assert _module().SOLVE_THREADS_MAX <= k_max
 
 
 def _counter_include_args(m, **kw):

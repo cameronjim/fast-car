@@ -62,7 +62,7 @@ def test_the_default_measures_the_drive_rt_duty_cycled_k6_prototype(tmp_path: Pa
         assert (
             "chrt -f 40 ros2 run racer_planner mppi_bench --bundle "
             "'/workspace/data/pnp/models/dyn-v0.11-2026-12-01' --samples 512 --solves 3000 "
-            "--period-ms 20 --scenes lap --max-over-15 0" in b
+            "--threads 1 --period-ms 20 --scenes lap --max-over-15 0" in b
         )
         assert f"/repeat-{i}.json'" in b
         assert "--fast-mlp --float32-mlp" + K6_OUT in b
@@ -92,7 +92,8 @@ def test_the_options_change_the_command(tmp_path: Path) -> None:
     r = _run(
         tmp_path,
         *("--bundle", "/m/dyn-x", "--container", "stack2", "--samples", "1024"),
-        *("--solves", "100", "--repeats", "1", "--label", "usb+csi", "--pin", "3"),
+        *("--solves", "100", "--repeats", "1", "--label", "usb+csi", "--pin", "2,3,4"),
+        *("--threads", "3"),
         *("--exact-mlp", "--no-k6", "--no-rt", "--stress", "6"),
     )
     assert r.returncode == 0, r.stderr
@@ -102,10 +103,11 @@ def test_the_options_change_the_command(tmp_path: Path) -> None:
     (b,) = _bench_calls(tmp_path)
     assert b.startswith("exec stack2 bash -lc ")
     assert (
-        "&& ros2 run racer_planner mppi_bench --bundle '/m/dyn-x' --samples 1024 --solves 100" in b
+        "&& ros2 run racer_planner mppi_bench --bundle '/m/dyn-x' --samples 1024 --solves 100 --threads 3"
+        in b
     )
     assert "chrt" not in b and "--fast-mlp" not in b and "--mppi-param" not in b
-    assert b.endswith("--pin 3 --background-threads 6")
+    assert b.endswith("--pin 2,3,4 --background-threads 6")
     assert "-usb+csi/repeat-1.json" in b
     assert "OVERLOAD DIAGNOSTIC (6 busy threads)" in r.stdout
 
@@ -123,7 +125,15 @@ def test_a_stopped_stack_or_a_bad_argument_is_an_error(tmp_path: Path) -> None:
     assert "mppi_bench" not in (tmp_path / "calls.log").read_text()
     r = _run(tmp_path, "--nope")
     assert r.returncode == 2 and "unknown argument --nope" in r.stderr
-    for bad in (("--samples", "x"), ("--repeats", "0"), ("--label", "a b"), ("--label", "a;b")):
+    for bad in (
+        ("--samples", "x"),
+        ("--repeats", "0"),
+        ("--label", "a b"),
+        ("--label", "a;b"),
+        ("--pin", "2,"),
+        ("--pin", "x"),
+        ("--threads", "0"),
+    ):
         r = _run(tmp_path, *bad)
         assert r.returncode == 2, bad
     r = _run(tmp_path, "--help")

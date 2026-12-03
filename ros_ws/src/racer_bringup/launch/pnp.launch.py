@@ -67,6 +67,10 @@ Prototype switch (owner decision 29, default off):
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
   time on the Jetson is over budget. No effect on a bundle without a learned block. With false the
   planner gets no extra parameter and runs bit for bit as before. `profile:=prototype` sets true.
+* `solve_threads` (default 1, PLAN_PNP2 P3): threads the planner splits each solve's rollouts
+  across, the solving thread included. Any count gives the same plan bit for bit. With 1 the
+  planner gets no extra parameter. The prototype stays at 1 until the stand table of
+  `tools/jetson_load_bench.sh --threads N` picks the count.
 
 Prototype profile (owner decision 29, default none):
 
@@ -410,6 +414,24 @@ def mlp_float32_parameters(enabled: bool) -> dict:
     """Planner parameter of the float32 MLP mode: none when off, so a launch without it starts the
     planner exactly as before."""
     return {MLP_FLOAT32_PARAM: True} if enabled else {}
+
+
+SOLVE_THREADS_PARAM = "solve_threads"
+#: The most solve threads the launch accepts (the Orin Nano has 6 cores; the planner allows 8).
+SOLVE_THREADS_MAX = 6
+
+
+def solve_threads_parameters(value: str) -> dict:
+    """Planner parameter of the multi-threaded solve (PLAN_PNP2 P3): none at 1, so a launch without
+    it starts the planner exactly as before. Refuses anything but a whole number in [1, 6]."""
+    text = value.strip()
+    if not text.isdigit() or not 1 <= int(text) <= SOLVE_THREADS_MAX:
+        raise RuntimeError(
+            f"pnp.launch.py: {SOLVE_THREADS_PARAM} must be a whole number from 1 to "
+            f"{SOLVE_THREADS_MAX}, got '{value}'"
+        )
+    n = int(text)
+    return {SOLVE_THREADS_PARAM: n} if n > 1 else {}
 
 
 def deskew_parameters() -> dict:
@@ -1065,6 +1087,8 @@ def _make_actions(context: LaunchContext) -> list:
     planner_params.update(fast_mlp_parameters(_bool(fast_mlp, FAST_MLP_PARAM)))
     mlp_float32 = LaunchConfiguration(MLP_FLOAT32_PARAM, default="false").perform(context).strip()
     planner_params.update(mlp_float32_parameters(_bool(mlp_float32, MLP_FLOAT32_PARAM)))
+    solve_threads = LaunchConfiguration(SOLVE_THREADS_PARAM, default="1").perform(context)
+    planner_params.update(solve_threads_parameters(solve_threads))
     recovery = LaunchConfiguration(RECOVERY_PARAM, default="true").perform(context).strip()
     planner_params.update(recovery_parameters(_bool(recovery, RECOVERY_PARAM)))
     lap_memory = _bool(arg("lap_memory"), "lap_memory")
@@ -1570,6 +1594,15 @@ def generate_launch_description() -> LaunchDescription:
                 LAP_GATE_RATIO_ARG,
                 default_value="0.85",
                 description="With driving_reference: the window opens at this share of the lap length.",
+            ),
+            DeclareLaunchArgument(
+                SOLVE_THREADS_PARAM,
+                default_value="1",
+                description=(
+                    "Threads the planner splits each solve's rollouts across, the solving thread "
+                    "included (PLAN_PNP2 P3); the plan is the same bit for bit at any count. "
+                    "1 (default): no extra parameter."
+                ),
             ),
             DeclareLaunchArgument(
                 MLP_FLOAT32_PARAM,

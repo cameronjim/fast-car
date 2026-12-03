@@ -62,7 +62,12 @@ MppiSolver::MppiSolver(const MppiParams& params, const DynamicsModel& model,
       plan_(static_cast<std::size_t>(horizon_) + 1) {
   GaussianRng rng(params.seed);
   for (double& n : noise_) n = rng.normal();
+  if (params.solve_threads > 1) pool_ = std::make_unique<WorkerPool>(params.solve_threads);
 }
+
+MppiSolver::~MppiSolver() = default;  // joins the workers before the buffers they use go
+
+int MppiSolver::solve_threads() const { return pool_ ? pool_->threads() : 1; }
 
 void MppiSolver::set_samples(int n) { samples_ = std::min(std::max(n, kMinSamples), capacity_); }
 
@@ -482,22 +487,34 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
   }
   build_samples(in, v_cap);
 
+  // The rollouts: each sample's cost and collision flag, from the inputs and the samples only
+  // (evaluate() is const), so they can be split across the pool's threads (PLAN_PNP2 P3).
+  auto rollouts = [&](int k0, int k1) {
+    for (int k = k0; k < k1; ++k) {
+      const Control* vk = &v_[static_cast<std::size_t>(k) * T];
+      CostBreakdown bd;
+      double j = evaluate(in, ctx, vk, &bd, nullptr);
+      if (!std::isfinite(j)) {
+        j = 1e9 + p_.c_collision;
+        bd.collided = true;
+      }
+      cost_[k] = j;
+      hit_[k] = bd.collided ? 1 : 0;
+    }
+  };
+  if (pool_)
+    pool_->run(N, rollouts);
+  else
+    rollouts(0, N);
+  // Reductions in index order, whatever the thread count.
   double j_min = 1e300;
   int best = 0;
   int hits = 0;
   int clean = 0;
   for (int k = 0; k < N; ++k) {
-    const Control* vk = &v_[static_cast<std::size_t>(k) * T];
-    CostBreakdown bd;
-    double j = evaluate(in, ctx, vk, &bd, nullptr);
-    if (!std::isfinite(j)) {
-      j = 1e9 + p_.c_collision;
-      bd.collided = true;
-    }
-    cost_[k] = j;
-    hit_[k] = bd.collided ? 1 : 0;
-    hits += bd.collided ? 1 : 0;
-    if (!bd.collided) scratch_[clean++] = j;
+    const double j = cost_[k];
+    hits += hit_[k];
+    if (!hit_[k]) scratch_[clean++] = j;
     if (j < j_min) {
       j_min = j;
       best = k;

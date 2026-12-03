@@ -50,6 +50,10 @@ class FaultPlan:
     duplicate_crossing: int | None = None
     duplicate_delay_s: float = 0.2
     consecutive: bool = True
+    #: PLAN_PNP2 P1: publish each true crossing only after this much ground-truth path past it,
+    #: still stamped at the crossing, as the camera counter's P5 window does (about 1.4 m on the
+    #: car). 0: at the crossing (B9 and before).
+    event_delay_m: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> FaultPlan:
@@ -63,6 +67,7 @@ class FaultPlan:
             false_share=float(false.get("share_of_median_truth_lap_path", 0.6)),
             duplicate_crossing=int(dup["crossing"]) if dup else None,
             duplicate_delay_s=float(dup.get("delay_s", 0.2)),
+            event_delay_m=float(d.get("event_delay_m", 0.0)),
         )
 
     @classmethod
@@ -89,6 +94,8 @@ class FaultPlan:
                 "crossing": self.duplicate_crossing,
                 "delay_s": self.duplicate_delay_s,
             }
+        if self.event_delay_m > 0.0:
+            out["event_delay_m"] = self.event_delay_m
         return out
 
 
@@ -124,6 +131,7 @@ class TruthLapSource:
         self._last_pub_cum = 0.0
         self._false_done = False
         self._pending_dup: list[tuple[float, OracleEvent]] = []
+        self._pending_late: list[tuple[float, OracleEvent]] = []  # (cumulative path due, event)
         self._speed = 0.0
         self.truth_crossings: list[float] = []
 
@@ -182,6 +190,10 @@ class TruthLapSource:
         self._cum_m += seg
         crossing = self._detector.update(t, x, y, yaw)
         self._last = (t, x, y)
+        if self._pending_late:
+            due = [p for p in self._pending_late if p[0] <= self._cum_m]
+            self._pending_late = [p for p in self._pending_late if p[0] > self._cum_m]
+            out.extend(OracleEvent(p[1].payload, p[1].kind, p[1].truth_crossing, t) for p in due)
         k_next = len(self._cum_at_crossing) + 1
         # the false event: part way through lap `false_lap`, by ground-truth path since the last
         # crossing, against the median of the ground-truth lap paths so far
@@ -214,6 +226,9 @@ class TruthLapSource:
         if k in self.plan.drop_crossings:
             return []
         event = self._event(t_cross, cum_cross, "true", k, t_now)
+        if self.plan.event_delay_m > 0.0:
+            self._pending_late.append((cum_cross + self.plan.event_delay_m, event))
+            return []
         out = [event]
         if k == self.plan.duplicate_crossing:
             copy = OracleEvent(

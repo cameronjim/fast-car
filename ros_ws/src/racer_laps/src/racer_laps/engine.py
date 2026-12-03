@@ -201,6 +201,11 @@ class LapResult:
     #: keyframe ring's estimate of the line) or `winding` (odometry heading reached 2 pi, no
     #: place told apart from its neighbours).
     line_source: str = "start_scan"
+    #: PLAN_PNP2 P1: why the lap was or was not stored (`stored`, `unclean`, `doubtful`, a
+    #: station set `REASON_*`, `length_reconcile`, `reset`); "" on the map-pose path.
+    store_reason: str = ""
+    #: Share of the reference length the stored lap's samples spanned (NaN if not computed).
+    coverage: float = math.nan
 
 
 @dataclass(frozen=True)
@@ -255,6 +260,11 @@ class LapMemory:
         self._clearance = math.nan
         self._cap_this_lap = self.schedule.cap_mps
         self._lap_t0 = math.nan
+        #: PLAN_PNP2 P1: (lap, stored, reason, coverage) of every closed lap on the station path.
+        self.store_log: list[tuple[int, bool, str, float]] = []
+        #: Stamp of the newest wheel odometry sample: the time of planner and brake notes, so a
+        #: lap closed by a late external event is split at its crossing (PLAN_PNP2 P1).
+        self._t_odom = math.nan
         self._last_sample_t = -math.inf
         self._recent: deque[tuple[float, float]] = deque(maxlen=RECENT_SAMPLES)  # station, speed
         self._low_clearance = False
@@ -296,7 +306,7 @@ class LapMemory:
         if state == STATE_DRIVING:
             self._driving_seen = True
         if self._started:
-            self._recorder.note_planner(int(state), float(clearance_m))
+            self._recorder.note_planner(int(state), float(clearance_m), self._t_odom)
             if self.gate is not None:
                 if int(state) in CAUTION_STATES and prev_state not in CAUTION_STATES:
                     self._note_zone("blocked" if state == STATE_BLOCKED else "recovering")
@@ -321,7 +331,7 @@ class LapMemory:
         if not (self._started and phase == PHASE_ENGAGE and severity == SEVERITY_BRAKE):
             return
         obstacle = source in OBSTACLE_SOURCES
-        self._recorder.note_brake(obstacle)
+        self._recorder.note_brake(obstacle, self._t_odom)
         if obstacle:
             self._note_zone("brake")
             if (
@@ -342,6 +352,8 @@ class LapMemory:
         gate = self.gate
         if gate is None:
             return
+        if math.isfinite(t_s):
+            self._t_odom = float(t_s)
         gate.on_odom(t_s, v_mps)
         self._odom_tail.append((float(t_s), float(v_mps)))
         # an external source starts lap 1 at the first odometry sample after the planner's first
@@ -497,7 +509,7 @@ class LapMemory:
         self._lap_t0 = t_s
         self._recent.clear()
         # The planner may already have left DRIVING between the report and this scan.
-        self._recorder.note_planner(self._state, self._clearance)
+        self._recorder.note_planner(self._state, self._clearance, self._t_odom)
 
     def _note_zone(self, reason: str, hold_laps: int | None = None) -> None:
         """A caution zone before the car's current station, speed from the last metre."""
@@ -516,12 +528,20 @@ class LapMemory:
 
     def _close_station_lap(self, crossing: GateCrossing) -> LapResult:
         assert self.gate is not None
+        # PLAN_PNP2 P1: an external event (the camera counter's P5 window) arrives up to a quarter
+        # lap after the crossing it reports. The gate measures the next lap from the crossing, so
+        # the recorder must split there too: what was recorded after the crossing is the start of
+        # the next lap, not the end of this one. Cut at arrival, the next lap missed its first
+        # metre and a half and failed the 80 percent coverage rule every time (2026-12-02).
+        split = isinstance(self.gate, ExternalLapGate) and math.isfinite(crossing.length_m)
         record = self._recorder.finish(
             crossing.lap_index,
             crossing.lap_time_s,
             crossing.length_m,
             self._cap_this_lap,
             missed_gate=crossing.missed,
+            t_split_s=crossing.t_cross_s if split else math.nan,
+            station_shift_m=crossing.length_m if split else 0.0,
         )
         # Samples are stamped in the odometry clock; make them lap relative for the station set.
         t_rel = record.t_s - self._lap_t0
@@ -534,6 +554,10 @@ class LapMemory:
                 self.station_set.add_zone(s, v, 1, why)
             self._pending_zones = []
         stored = False
+        reason = "doubtful" if crossing.missed else "unclean"
+        coverage = math.nan
+        if record.clean and not math.isfinite(self.station_set.l_ref_m):
+            reason = "no_reference"
         if record.clean and math.isfinite(self.station_set.l_ref_m):
             stored = self.station_set.add_lap(
                 crossing.lap_index,
@@ -543,12 +567,18 @@ class LapMemory:
                 crossing.lap_time_s,
                 crossing.length_m,
                 self._cap_this_lap,
+                launch=split and crossing.lap_index == 1,
             )
+            reason = self.station_set.last_add_reason
+            coverage = self.station_set.last_coverage
         cap = self._cap_this_lap
         next_cap = self.schedule.finish_lap(
             record.clean, crossing.lap_index, hold=self._holds_cap(crossing, record)
         )
-        stored = self._reconcile_lengths(crossing.lap_index, stored)
+        still = self._reconcile_lengths(crossing.lap_index, stored)
+        if stored and not still:
+            reason = "length_reconcile"
+        stored = still
         next_cap = self.schedule.cap_mps
         if self.cfg.lap_mode == "observe":
             next_cap = self.cfg.v_cap_start_mps
@@ -558,7 +588,7 @@ class LapMemory:
                 # logged on the lap just closed; the next lap starts from the lap-1 cap
                 self.reset(why, lap=crossing.lap_index)
                 next_cap = self.schedule.cap_mps
-                stored = False
+                stored, reason = False, "reset"
         self.station_set.expire_zones(crossing.lap_index + 1)
         if self.cfg.bound_hold_after_doubtful:
             self._bound_hold = (self._bound_bins, self._bound_cap_only) if crossing.missed else None
@@ -567,10 +597,11 @@ class LapMemory:
         self._recent.clear()
         self._cap_this_lap = self._driven_cap()
         # The new lap starts with the state the planner is in now.
-        self._recorder.note_planner(self._state, self._clearance)
+        self._recorder.note_planner(self._state, self._clearance, self._t_odom)
         self._low_clearance = False
         if self.cfg.lap_mode == "v1":
             next_cap = self._cap_this_lap
+        self.store_log.append((crossing.lap_index, bool(stored), reason, float(coverage)))
         return LapResult(
             lap_index=crossing.lap_index,
             t_cross_s=crossing.t_cross_s,
@@ -591,6 +622,8 @@ class LapMemory:
             spread_m=crossing.spread_m,
             launch_dwell_s=self.launch_dwell_s if crossing.lap_index == 1 else 0.0,
             line_source=crossing.line_source,
+            store_reason=reason,
+            coverage=coverage,
         )
 
     def _holds_cap(self, crossing: GateCrossing, record: LapRecord) -> bool:
@@ -719,7 +752,7 @@ class LapMemory:
             self._recorder = LapRecorder(self.cfg.min_clearance_clean_m)
             self._cap_this_lap = self.schedule.cap_mps
             # The planner may already have left DRIVING between the report and this pose.
-            self._recorder.note_planner(self._state, self._clearance)
+            self._recorder.note_planner(self._state, self._clearance, self._t_odom)
         else:
             crossing = self.detector.update(t_s, x, y, yaw)
             if crossing is not None:
@@ -782,7 +815,7 @@ class LapMemory:
         next_cap = self.schedule.finish_lap(record.clean)
         self._cap_this_lap = next_cap
         # The new lap starts with the state the planner is in now.
-        self._recorder.note_planner(self._state, self._clearance)
+        self._recorder.note_planner(self._state, self._clearance, self._t_odom)
         return LapResult(
             lap_index=lap_index,
             t_cross_s=t_cross_s,
@@ -931,6 +964,15 @@ class LapMemory:
             out["first_motion_stamp_s"] = self._first_motion_t
             out["launch_dwell_s"] = self.launch_dwell_s
             out["start_unanswered"] = self.start_unanswered
+            # PLAN_PNP2 P1: what the lap memory actually learned, never silently
+            clean = [e for e in self.store_log if e[2] not in ("unclean", "doubtful")]
+            out["laps_stored"] = sum(1 for e in self.store_log if e[1])
+            out["laps_clean"] = len(clean)
+            out["last_store_reason"] = self.store_log[-1][2] if self.store_log else ""
+            out["coverage_last"] = self.store_log[-1][3] if self.store_log else math.nan
+            out["not_stored"] = [
+                {"lap": lap, "reason": why} for lap, ok, why, _ in clean if not ok
+            ][-10:]
             if self.cfg.reset_on_change:
                 out["resets"] = [{"lap": lap, "reason": why} for lap, why in self.resets]
         return out

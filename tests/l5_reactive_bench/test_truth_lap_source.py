@@ -213,3 +213,17 @@ def test_the_median_is_over_the_truth_laps_so_far() -> None:
         "true",
         "true",
     ]
+
+
+@pytest.mark.parametrize("ccw", [True, False])
+def test_event_delay_publishes_late_but_stamped_at_the_crossing(ccw: bool) -> None:
+    """PLAN_PNP2 P1: `event_delay_m` holds each true event until that much path past the line,
+    as the camera counter's P5 window does; the crossing time in the payload is unchanged."""
+    pose, length = stadium(2.0, 0.7, ccw)
+    plain = run(TruthLapSource(), pose, 3.5 * length / SPEED)
+    late = run(TruthLapSource(FaultPlan(event_delay_m=1.4)), pose, 3.5 * length / SPEED)
+    assert [e.payload for e in late] == [e.payload for e in plain]
+    for p, d in zip(plain, late, strict=True):
+        assert d.publish_t - p.publish_t == pytest.approx(1.4 / SPEED, abs=0.05)
+    assert FaultPlan.from_dict({"event_delay_m": 1.4}).event_delay_m == 1.4
+    assert "event_delay_m" not in FaultPlan().to_dict()  # B9's plan is unchanged

@@ -888,3 +888,30 @@ def test_stop_check_on_a_bag_from_before_p3_says_so() -> None:
     assert st["slowing_ticks"] is None and st["confidence_binding"] is None
     text = "\n".join(sc._p1_lines(sc.run_block(b.data(), 1, 0.0, 2.0)))
     assert "slowing and confidence binding not in this bag (before P3)" in text
+
+
+# -- PLAN_PNP2 P1: what the lap memory learned, and active braking ---------------------------------
+
+
+def _learning_data(stored_key: str, stored: int, clean: int) -> sc.SessionData:
+    d = sc.SessionData(name="x", t0_log_s=0.0)
+    for k in range(clean):
+        d.pnp_events.append((10.0 + 5.0 * k, {"lap": k + 1, "clean": True}))
+    status = {stored_key: stored, "event_latency_s_max": 1.77}
+    if stored_key == "laps_stored":
+        status.update({"laps_clean": clean, "not_stored": [{"lap": 4, "reason": "low_coverage"}]})
+    d.pnp_status.append((9.0 + 5.0 * clean, status))
+    d.mc_t = [float(t) for t in range(100)]
+    d.mc_a = [(-5.0 if t % 25 in (3, 4) else 1.0) for t in range(100)]  # four episodes
+    return d
+
+
+def test_learning_block_flags_clean_laps_that_were_not_stored():
+    old = sc.learning_block(_learning_data("safe_set_laps", 2, 20), 0.0, 120.0)
+    assert old["laps_stored"] == 2 and old["laps_clean"] == 20 and old["fail"]
+    assert old["braking_episodes"] == 4 and old["braking_per_lap"] == pytest.approx(0.2)
+    new = sc.learning_block(_learning_data("laps_stored", 20, 20), 0.0, 120.0)
+    assert not new["fail"] and new["not_stored"] == [{"lap": 4, "reason": "low_coverage"}]
+    assert (
+        sc.learning_block(sc.SessionData(name="x", t0_log_s=0.0), 0.0, 1.0)["laps_stored"] is None
+    )

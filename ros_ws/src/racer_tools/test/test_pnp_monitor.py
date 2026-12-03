@@ -261,3 +261,21 @@ def test_a_malformed_streak_is_no_warning() -> None:
     for bad in ("2", True, None, 1.5):
         _counter(m, 10.0, missed_streak=bad)
         assert m.snapshot(10.0)["warnings"] == [], bad
+
+
+def test_a_clean_lap_the_memory_did_not_store_is_a_warning() -> None:
+    # PLAN_PNP2 P1: on 2026-12-02 the lap memory stored 3 of 20 clean laps and nothing said so
+    m = Monitor()
+    everything(m, 10.0)
+    m.on_lap_status(json.dumps({"lap_mode": "external", "laps_stored": 3, "laps_clean": 3}), 10.0)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == [] and "stored 3/3" in Monitor.line(s)
+    m.on_lap_status(json.dumps({"lap_mode": "external", "laps_stored": 3, "laps_clean": 5}), 10.0)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == ["lap_not_stored"] and "stored 3/5" in Monitor.line(s)
+    # an engine from before P1 reports safe_set_laps only: shown, no warning
+    m.on_lap_status(json.dumps({"lap_mode": "external", "safe_set_laps": 4}), 10.0)
+    s = m.snapshot(10.0)
+    assert s["warnings"] == [] and "stored 4/-" in Monitor.line(s)
+    m.on_lap_status(json.dumps({"laps_stored": True, "laps_clean": "5"}), 10.0)
+    assert m.snapshot(10.0)["warnings"] == []

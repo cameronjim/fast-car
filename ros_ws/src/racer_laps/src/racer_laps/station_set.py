@@ -83,6 +83,14 @@ def _periodic_min_filter(v: FloatArray, half: int) -> FloatArray:
     return out
 
 
+#: Why `add_lap` did or did not store a lap (PLAN_PNP2 P1: never silently).
+REASON_STORED = "stored"
+REASON_NO_REFERENCE = "no_reference"
+REASON_BAD_INPUT = "bad_input"
+REASON_LOW_COVERAGE = "low_coverage"
+REASON_NOT_FINITE = "not_finite"
+
+
 def resample_station_lap(
     station_m: FloatArray,
     t_s: FloatArray,
@@ -91,11 +99,35 @@ def resample_station_lap(
     length_m: float,
     l_ref_m: float,
     n_grid: int,
+    launch: bool = False,
 ) -> tuple[FloatArray, FloatArray] | None:
     """(v at the n_grid stations, ctg at n_grid + 1 stations) of one lap, or None when the lap has
     too little motion. `station_m`, `t_s` and `speed_mps` are the lap's samples: wheel distance
     and time since the lap start, and the wheel speed. The lap spans station [0, length_m] and
-    time [0, lap_time_s]; the ends are anchored there."""
+    time [0, lap_time_s]; the ends are anchored there. `launch`: the lap began with the car's
+    launch (lap 1), see `resample_station_lap_reason`."""
+    return resample_station_lap_reason(
+        station_m, t_s, speed_mps, lap_time_s, length_m, l_ref_m, n_grid, launch
+    )[0]
+
+
+def resample_station_lap_reason(
+    station_m: FloatArray,
+    t_s: FloatArray,
+    speed_mps: FloatArray,
+    lap_time_s: float,
+    length_m: float,
+    l_ref_m: float,
+    n_grid: int,
+    launch: bool = False,
+) -> tuple[tuple[FloatArray, FloatArray] | None, str]:
+    """`resample_station_lap` with the reason (`REASON_*`) when it returns None.
+
+    The launch patch: a lap that starts slower than the speed it ends with would bound the start
+    line at its start speed for good, although every later lap crosses the line at its end speed.
+    One sample under half the end speed triggers it on any lap (a standing start). On the launch
+    lap any start slower than the end speed does (PLAN_PNP2 P1: on 2026-12-02 a rolling start at 0.43 m/s against an end
+    speed of 0.85 missed the half-speed test by 0.01 and froze a 0.72 m/s dip at the line)."""
     if (
         station_m.shape[0] < 2
         or length_m <= 0.0
@@ -103,11 +135,11 @@ def resample_station_lap(
         or l_ref_m <= 0.0
         or n_grid < 2
     ):
-        return None
+        return None, REASON_BAD_INPUT
     scale = l_ref_m / length_m
     s = np.clip(station_m * scale, 0.0, l_ref_m)
     if float(s.max() - s.min()) < MIN_COVERAGE * l_ref_m:
-        return None  # the samples do not cover the lap: a stall, or a lap of the wrong length
+        return None, REASON_LOW_COVERAGE  # a stall, a lap of the wrong length, or a late cut
     t_rel = np.clip(t_s, 0.0, lap_time_s)
     # Anchor the ends: the lap starts at station 0, time 0 and ends at station L_ref, time T.
     s_k = np.concatenate([[0.0], s, [l_ref_m]])
@@ -117,15 +149,16 @@ def resample_station_lap(
     t_k = np.maximum.accumulate(t_k)
     keep = np.flatnonzero(np.concatenate([[True], np.diff(s_k) > 1e-9]))
     if keep.shape[0] < 2:
-        return None
+        return None, REASON_LOW_COVERAGE
     s_k, t_k, v_k = s_k[keep], t_k[keep], v_k[keep]
     if not np.all(np.isfinite(v_k)):
-        return None
+        return None, REASON_NOT_FINITE
     # A lap that starts from rest has speed 0 at its first stations, but the car crosses the line at
     # the speed it ends the lap with on every later lap: do not let the standing start become the
     # profile there (it would bound the start line at the dead zone for good).
     v_end = float(np.mean(speed_mps[-5:]))
-    if v_end > 0.0 and float(speed_mps[0]) < 0.5 * v_end:
+    v0 = float(speed_mps[0])
+    if v_end > 0.0 and (v0 < 0.5 * v_end or (launch and v0 < v_end)):
         reached = np.flatnonzero(speed_mps >= v_end)
         first = int(reached[0]) if reached.size else speed_mps.shape[0]
         speed_k = speed_mps.copy()
@@ -138,7 +171,7 @@ def resample_station_lap(
     ctg = lap_time_s - t_at
     ctg[0] = lap_time_s
     ctg[-1] = 0.0
-    return v_at, np.maximum.accumulate(ctg[::-1])[::-1]
+    return (v_at, np.maximum.accumulate(ctg[::-1])[::-1]), REASON_STORED
 
 
 class StationSet:
@@ -183,6 +216,10 @@ class StationSet:
         #: False: `add_zone` always appends (no merging of a flickering state into one zone).
         self.zone_merge = bool(zone_merge)
         self._laps: list[StationLap] = []
+        #: Why the last `add_lap` did or did not store its lap (`REASON_*`, "" before any).
+        self.last_add_reason = ""
+        #: Share of the reference length the last `add_lap`'s samples spanned (NaN before any).
+        self.last_coverage = math.nan
         self._zones: list[CautionZone] = []
         self._l_ref = math.nan
         self._n = 0
@@ -230,12 +267,19 @@ class StationSet:
         lap_time_s: float,
         length_m: float,
         cap_mps: float,
+        launch: bool = False,
     ) -> bool:
-        """Store a CLEAN lap (the caller decides that). False if it has too little motion."""
+        """Store a CLEAN lap (the caller decides that). False if it has too little motion;
+        `last_add_reason` says why either way. `launch`: the lap began with the car's launch."""
         if not math.isfinite(self._l_ref):
+            self.last_add_reason = REASON_NO_REFERENCE
             return False
-        res = resample_station_lap(
-            station_m, t_s, speed_mps, lap_time_s, length_m, self._l_ref, self._n
+        self.last_coverage = math.nan
+        if station_m.shape[0] >= 1 and length_m > 0.0:
+            s_cov = np.clip(station_m * (self._l_ref / length_m), 0.0, self._l_ref)
+            self.last_coverage = float((s_cov.max() - s_cov.min()) / self._l_ref)
+        res, self.last_add_reason = resample_station_lap_reason(
+            station_m, t_s, speed_mps, lap_time_s, length_m, self._l_ref, self._n, launch
         )
         if res is None:
             return False

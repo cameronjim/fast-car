@@ -121,6 +121,7 @@ def test_argument_defaults() -> None:
         "deskew": "false",
         "shadow_perception_bundle": "",
         "rt_sched": "off",
+        "terminal_bundle": "",
         "dynamics_adaptation": "false",
         "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",
@@ -1710,3 +1711,12 @@ def test_k7_is_k6_with_the_margin_bound_only() -> None:
     lap, planner = m.DV1_VARIANTS["K7"]
     assert planner == k6_planner
     assert lap == {**k6_lap, "bound_mode": "margin"}
+
+
+def test_terminal_bundle_passes_the_bundle_and_weight_only_when_given() -> None:
+    mod = _module()
+    assert mod.terminal_parameters("") == {}
+    assert mod.terminal_parameters("/models/term-v1") == {
+        "terminal_bundle": "/models/term-v1",
+        "w_learned_terminal": mod.LEARNED_TERMINAL_WEIGHT,
+    }

@@ -70,6 +70,9 @@ class TrackProjector {
   // Unsigned curvature at valid station i, 1/m: the heading change from the segment before it to
   // the segment after it over the mean of their lengths (the end stations take their neighbour's).
   double curvature(int i) const;
+  // Half widths at valid station i (0 <= i < station_count()), clamped at 0.
+  double half_left(int i) const { return hwl_[i]; }
+  double half_right(int i) const { return hwr_[i]; }
 
  private:
   int n_ = 0;

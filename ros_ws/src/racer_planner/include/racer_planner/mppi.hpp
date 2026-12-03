@@ -18,6 +18,7 @@
 #include "racer_planner/local_track.hpp"
 #include "racer_planner/rng.hpp"
 #include "racer_planner/speed_set.hpp"
+#include "racer_planner/terminal_value.hpp"
 #include "racer_planner/vehicle_geometry.hpp"
 #include "racer_planner/worker_pool.hpp"
 
@@ -99,6 +100,11 @@ struct MppiParams {
   // value term pays w_progress * v_cap per second of the stored lap gained, about v_cap / v_lap1
   // times the progress term per metre when the profile is the slow first lap.
   double lap_value_gain = 1.0;
+  // PLAN_PNP2 P9 learned first-lap terminal value (0 off, the default): while the track is in
+  // use, no lap profile is active and SolveInput::terminal is set, a rollout that does not
+  // collide adds c * w_progress * w_learned_terminal * preview_m * g(s_end, v_end), g the
+  // model's bounded correction to the nominal time over the next preview_m (terminal_value.hpp).
+  double w_learned_terminal = 0.0;
   // Gate barrier (0 off): over the same first kGateCostSteps steps as the gate aware cost, every
   // forward step whose ttc_k is under gate_barrier_margin * ttc_warning_s adds w_gate_barrier.
   // Unlike the soft hinge it costs nothing outside that band and a fixed amount inside it, so
@@ -179,6 +185,9 @@ struct CostBreakdown {
   double gate = 0.0;          // gate aware cost, 0 without a gate table
   double lap_trust = 0.0;     // trust region on the lap profile's speed bound
   double lap_terminal = 0.0;  // cost-to-go gain, replaces `progress` while a profile is active
+  // PLAN_PNP2 P9 learned terminal correction (0 when off). Reported inside `progress` in
+  // PlannerTiming.cost_terms (it corrects the nominal progress reference).
+  double learned_terminal = 0.0;
   double total = 0.0;
   double s_end_m = 0.0;
   double progress_m = 0.0;  // blended: c * (s_end - s_start) + (1 - c) * (Phi_start - Phi_end)
@@ -210,6 +219,8 @@ struct SolveInput {
   // Wheel distance travelled between the profile's stamp and now, m. The station of x0 is
   // lap->s0_m + lap_station_now_m.
   double lap_station_now_m = 0.0;
+  // PLAN_PNP2 P9 learned terminal value model; null: no learned terminal term.
+  const TerminalValueModel* terminal = nullptr;
 };
 
 struct SolveOutput {
@@ -239,11 +250,13 @@ struct SolveOutput {
   double best_still_cost = std::numeric_limits<double>::quiet_NaN();
   int clean_move = 0;
   int clean_still = 0;
+  // PLAN_PNP2 P9: the learned terminal table was built and costed this solve.
+  bool learned_terminal = false;
 };
 
 // The terms of a CostBreakdown in the order of PlannerTiming.cost_terms.
 inline void cost_terms_array(const CostBreakdown& b, double out[kCostTermCount]) {
-  out[0] = b.progress;
+  out[0] = b.progress + b.learned_terminal;
   out[1] = b.collision;
   out[2] = b.clearance;
   out[3] = b.boundary;
@@ -326,6 +339,8 @@ class MppiSolver {
     int curv_n = 0;
     double curv_s[kTrackStations] = {};   // arc length of the visible stations
     double curv_v2[kTrackStations] = {};  // a_lat / kappa at each, m^2/s^2 (large on a straight)
+    bool use_terminal = false;            // P9 learned terminal table built for this solve
+    TerminalTable terminal;
   };
   Ctx make_ctx(const SolveInput& in) const;
   // gate_barrier_predicted: true when an obstacle is within `max_m` of arc length along the arc

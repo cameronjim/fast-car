@@ -170,6 +170,8 @@ UNANSWERED_S = 3.0
 PLANNER_FULL_SAMPLES = 512
 #: Convention: a solve over this is a late solve (the sample budget's own halving limit).
 LATE_SOLVE_S = 0.015
+#: PLAN_PNP2 P2: the solve time p99 aim (the bench's pass line). Reporting only.
+SOLVE_AIM_MS = 12.0
 #: Convention: clean limit of the lap node (racer_laps.engine.LapEngineConfig.min_clearance_clean_m).
 CLEAN_CLEARANCE_M = 0.08
 #: A wheel odometry gap longer than this adds no distance (the lap gate's own rule).
@@ -477,7 +479,13 @@ def samples_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
     sl = _rng(d.st_t, a, b)
     drv = [k for k in range(sl.start, sl.stop) if d.st_state[k] == STATE_DRIVING]
     hist = Counter(d.st_samples[k] for k in drv)
-    solve_ms = [d.st_solve[k] * 1e3 for k in range(sl.start, sl.stop)]
+    # PLAN_PNP2 P2: one solve per planner cycle; a status message repeated for the same cycle is
+    # not a second solve
+    ticks = range(sl.start, sl.stop)
+    unique = [
+        k for k in ticks if not d.st_cycle or k == sl.start or d.st_cycle[k] != d.st_cycle[k - 1]
+    ]
+    solve_ms = [d.st_solve[k] * 1e3 for k in unique]
     top = max(hist) if hist else None
     return {
         "driving_ticks": len(drv),
@@ -494,6 +502,9 @@ def samples_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
             "p99": _pct(solve_ms, 99),
             "max": max(solve_ms) if solve_ms else None,
             "late_over_15ms": int(sum(1 for s in solve_ms if s > LATE_SOLVE_S * 1e3)),
+            "over_12ms": int(sum(1 for s in solve_ms if s > SOLVE_AIM_MS)),
+            "solves": len(unique),
+            "repeated_status": len(ticks) - len(unique),
         },
     }
 
@@ -599,7 +610,14 @@ def latch_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
             "over_45ms": int(sum(1 for x in dt if x > LATE_CYCLE_S * 1e3)),
         },
         "command_age_ms_p50": _pct(age, 50),
+        "command_age_ms_p99": _pct(age, 99),
+        "command_age_ms_max": max(age) if age else None,
     }
+
+
+def _repeated_note(solve: dict[str, Any]) -> str:
+    n = solve.get("repeated_status")
+    return f" ({n} repeated status messages not counted)" if n else ""
 
 
 def lap_table(
@@ -1414,7 +1432,9 @@ def markdown(doc: dict[str, Any]) -> str:
                 f"{_n(None if pl['share_at_full'] is None else 100 * pl['share_at_full'], '.1f')} percent, "
                 f"at the most seen ({pl['max_samples']}): {_n(None if share is None else 100 * share, '.0f')} percent. "
                 f"Solve ms p50 {_n(s['p50'], '.1f')}, p95 {_n(s['p95'], '.1f')}, p99 {_n(s['p99'], '.1f')}, "
-                f"max {_n(s['max'], '.1f')}; over 15 ms: {s['late_over_15ms']}."
+                f"max {_n(s['max'], '.1f')}; over 12 ms: {s.get('over_12ms', '-')}, over 15 ms: "
+                f"{s['late_over_15ms']}, of {s.get('solves', '-')} solves"
+                f"{_repeated_note(s)}."
             ),
         ]
         lt = r["latch"]
@@ -1422,7 +1442,8 @@ def markdown(doc: dict[str, Any]) -> str:
             f"Safety cycles {lt['cycles']}: dt p50 {_n(lt['dt_ms']['p50'], '.1f')} ms, p99 "
             f"{_n(lt['dt_ms']['p99'], '.1f')}, max {_n(lt['dt_ms']['max'], '.1f')}, over 45 ms "
             f"{lt['dt_ms']['over_45ms']}; latch repeated {lt['repeated']}, skipped {lt['skipped']}; "
-            f"command age p50 {_n(lt['command_age_ms_p50'], '.1f')} ms."
+            f"command age p50 {_n(lt['command_age_ms_p50'], '.1f')} ms, p99 "
+            f"{_n(lt.get('command_age_ms_p99'), '.1f')}, max {_n(lt.get('command_age_ms_max'), '.1f')}."
         )
         if r["engagements"]:
             lines.append("Watchdog and rate_limit engagements:")

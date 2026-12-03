@@ -1080,6 +1080,10 @@ def learning_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
         "margin_bound_min": None if last is None else last.get("margin_bound_min"),
         "margin_bound_max": None if last is None else last.get("margin_bound_max"),
         "margin_steps": [] if last is None else list(last.get("margin_steps") or []),
+        # PLAN_PNP2 P6 (K8): the laps behind the value and how old the newest is
+        "value_profile_mode": None if last is None else last.get("value_profile_mode"),
+        "value_laps_used": [] if last is None else list(last.get("value_laps_used") or []),
+        "value_age_laps": None if last is None else last.get("value_age_laps"),
     }
 
 
@@ -1421,6 +1425,11 @@ def markdown(doc: dict[str, Any]) -> str:
                 f"{_n(ln.get('margin_bound_max'))} m/s"
                 + (f" (stations stepped, last laps: {steps})" if steps else "")
                 + "."
+            )
+        if ln.get("value_profile_mode") is not None:
+            lines.append(
+                f"Value ({ln['value_profile_mode']}): from laps {ln.get('value_laps_used')}, "
+                f"newest {ln.get('value_age_laps')} laps old at the end."
             )
         lines.append("")
         if r["blips"]:

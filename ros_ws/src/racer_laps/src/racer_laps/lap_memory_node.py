@@ -263,6 +263,18 @@ class LapMemoryNode(Node):
             "D v1: update (registered) or freeze_after_first_clean_lap (the cost to go of the "
             "first stored lap only).",
         )
+        # PLAN_PNP2 P6 (K8): the value from the newest laps, and the end speed it covers.
+        value_laps = declare_int(
+            "value_laps",
+            _DEFAULTS.value_laps,
+            "value_profile_mode update: Q from the newest this many stored laps (0: every stored "
+            "lap, as registered; PLAN_PNP2 P6).",
+            0,
+            50,
+        )
+        value_end_speed = bool(
+            self.declare_parameter("value_end_speed", _DEFAULTS.value_end_speed).value
+        )
         # PLAN_PNP2 P4 (K7): the margin-driven bound and its tuning.
         bound_mode = declare_str(
             "bound_mode",
@@ -660,6 +672,8 @@ class LapMemoryNode(Node):
             margin_a_coast_mps2=float(margin_coast),
             margin_clearance_ref_m=float(margin_clear),
             margin_a_lat_mps2=float(margin_alat),
+            value_laps=int(value_laps),
+            value_end_speed=value_end_speed,
             gate=gate if lap_source == "start_scan" or external else None,
             external=(
                 ExternalConfig(
@@ -1021,6 +1035,7 @@ class LapMemoryNode(Node):
         msg.s_m = [float(v) for v in g.s_m]
         msg.v_ref_mps = [float(v) for v in g.v_ref_mps]
         msg.cost_to_go_s = [float(v) for v in g.cost_to_go_s]
+        msg.v_lap_mps = [float(v) for v in g.v_lap_mps]
         assert self._guidance_pub is not None
         self._guidance_pub.publish(msg)
 

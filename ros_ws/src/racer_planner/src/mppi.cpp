@@ -335,6 +335,12 @@ double MppiSolver::evaluate(const SolveInput& in, const Ctx& ctx, const Control*
       o.lap_terminal = -p_.w_progress * std::max(0.0, in.v_cap_mps) * (ctx.lap_q_now - q_end);
       if (p_.lap_value_gain != 1.0) o.lap_terminal *= p_.lap_value_gain;
       o.progress = 0.0;
+      if (p_.w_lap_end_speed > 0.0 && in.lap->has_v_lap) {
+        const double over = s.v - in.lap->v_lap_at(ctx.lap_s_now + lap_end_m);
+        if (over > 0.0) {
+          o.lap_trust += p_.w_progress * std::max(0.0, in.v_cap_mps) * p_.w_lap_end_speed * over;
+        }
+      }
     }
   }
   o.collision = collided ? p_.c_collision : 0.0;

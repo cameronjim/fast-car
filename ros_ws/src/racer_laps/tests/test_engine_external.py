@@ -426,7 +426,9 @@ def test_the_start_scan_source_is_untouched() -> None:
 
 
 def test_lap_messages_are_unchanged() -> None:
-    """Brief 51 changes no message: new fields go in the JSON of /pnp/lap/status."""
+    """Brief 51 changes no message: new fields go in the JSON of /pnp/lap/status. The one
+    deliberate change since: PLAN_PNP2 P6 appended `float32[] v_lap_mps` to LapGuidance (an
+    appended field; the planner treats an empty array as the profile before it)."""
     import hashlib
     from pathlib import Path
 
@@ -439,5 +441,5 @@ def test_lap_messages_are_unchanged() -> None:
     }
     assert got == {
         "LapEvent.msg": "ba79fcf3b4720849edd8c16b9c300c7c",
-        "LapGuidance.msg": "833d1b7aee456dfc685f2b9750de39b6",
+        "LapGuidance.msg": "2a8c858114a72d0636359455f619de64",  # P6 appended v_lap_mps
     }

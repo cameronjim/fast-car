@@ -10,3 +10,7 @@ float32[] s_m
 float32[] v_ref_mps
 # Per station time to finish the lap, from the safe set.
 float32[] cost_to_go_s
+# PLAN_PNP2 P6 (K8): per station of s_m, the fastest any lap behind cost_to_go_s drove there.
+# Empty unless the lap node's value_end_speed is on; the planner then charges a rollout that ends
+# faster than this (w_lap_end_speed).
+float32[] v_lap_mps

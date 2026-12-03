@@ -240,6 +240,7 @@ class StationSet:
         value_profile_mode: str = "update",
         zone_floor_mode: str = "floor_wins",
         bound_mode: str = "achieved",
+        value_laps: int = 0,
     ) -> None:
         if spacing_m <= 0.0 or min_filter_half_m < 0.0 or caution_before_m <= 0.0:
             raise ValueError("station set spacing and zone lengths must be positive")
@@ -255,6 +256,11 @@ class StationSet:
             )
         if bound_mode not in BOUND_MODES:
             raise ValueError(f"bound_mode must be one of {BOUND_MODES}, got {bound_mode!r}")
+        if value_laps < 0:
+            raise ValueError("value_laps must not be negative")
+        #: PLAN_PNP2 P6 (K8): in `update` mode Q comes from the newest `value_laps` stored laps
+        #: (0: every stored lap, as registered), so the value follows the car lap by lap.
+        self.value_laps = int(value_laps)
         #: PLAN_PNP2 P4: `achieved` (D v1 as registered) or `margin` (K7, `update_margin_bound`).
         self.bound_mode = bound_mode
         #: K7 per-station bound (empty until the first stored lap) and the lap through which each
@@ -291,6 +297,10 @@ class StationSet:
         self._v_safe: FloatArray = np.zeros(0)
         self._q: FloatArray = np.zeros(0)  # n + 1 values
         self._t_best = math.nan
+        #: PLAN_PNP2 P6: per station, the fastest any lap behind Q drove there (n values), and
+        #: the indices of those laps.
+        self._v_lap: FloatArray = np.zeros(0)
+        self._value_lap_indices: list[int] = []
 
     # -- laps ------------------------------------------------------------------------------
 
@@ -364,6 +374,8 @@ class StationSet:
         else:
             self._v_safe = np.zeros(0)
             self._q = np.zeros(0)
+            self._v_lap = np.zeros(0)
+            self._value_lap_indices = []
             self._t_best = math.nan
         return True
 
@@ -411,11 +423,15 @@ class StationSet:
         self._v_safe = v.max(axis=0)
         if self.value_profile_mode == "freeze_after_first_clean_lap":
             # the value profile of the first stored lap, kept while later laps are stored
-            self._q = self._laps[0].ctg_s.copy()
-            self._t_best = float(self._laps[0].lap_time_s)
+            value = self._laps[:1]
+        elif self.value_laps > 0:
+            value = self._laps[-self.value_laps :]
         else:
-            self._q = np.stack([lap.ctg_s for lap in self._laps]).min(axis=0)
-            self._t_best = float(min(lap.lap_time_s for lap in self._laps))
+            value = self._laps
+        self._q = np.stack([lap.ctg_s for lap in value]).min(axis=0)
+        self._t_best = float(min(lap.lap_time_s for lap in value))
+        self._v_lap = np.stack([lap.v_mps for lap in value]).max(axis=0)
+        self._value_lap_indices = [lap.lap_index for lap in value]
         # Q(0) = T_best by construction; make the lap end exactly Q(0) - T_best.
         self._q[-1] = self._q[0] - self._t_best
 
@@ -674,6 +690,8 @@ class StationSet:
         self._v_safe = np.zeros(0)
         self._q = np.zeros(0)
         self._t_best = math.nan
+        self._v_lap = np.zeros(0)
+        self._value_lap_indices = []
 
     def cost_to_go(self, s_m: FloatArray | float) -> FloatArray:
         """Q, unwrapped past the lap end. NaN when no lap is stored."""
@@ -684,6 +702,24 @@ class StationSet:
         s_mod = s - k * self._l_ref
         h = self._l_ref / self._n
         return np.interp(s_mod, np.arange(self._n + 1) * h, self._q) - k * self._t_best
+
+    @property
+    def value_lap_indices(self) -> list[int]:
+        """PLAN_PNP2 P6: the stored laps Q and `v_lap_at` come from (empty before any)."""
+        return list(self._value_lap_indices)
+
+    def v_lap_at(self, s_m: FloatArray | float) -> FloatArray:
+        """PLAN_PNP2 P6 (K8): the fastest any lap behind Q drove at each station (periodic in the
+        lap, linear between grid stations). The planner charges a rollout that ends faster than
+        this: Q(s, v) knows nothing of a state no stored lap reached. NaN when no lap is
+        stored."""
+        s = np.atleast_1d(np.asarray(s_m, dtype=np.float64))
+        if self._n == 0 or self.n_laps == 0 or self._v_lap.size != self._n:
+            return np.full(s.shape, math.nan)
+        h = self._l_ref / self._n
+        s_mod = np.mod(s, self._l_ref)
+        grid = np.arange(self._n + 1) * h
+        return np.interp(s_mod, grid, np.concatenate([self._v_lap, self._v_lap[:1]]))
 
     def max_bound(self, lap_in_progress: int, explore_dv_mps: float) -> float:
         """Largest bound over the lap grid (NaN with no stored lap)."""

@@ -176,12 +176,13 @@ def test_a_segment_without_planner_status_keeps_the_standstill_start_rule() -> N
 
 
 def test_lap_event_and_lap_guidance_definitions_are_unchanged() -> None:
-    """md5 of the .msg files at the time of brief 48 (new fields go in the status JSON)."""
+    """md5 of the .msg files at the time of brief 48 (new fields go in the status JSON), with
+    one deliberate change since: PLAN_PNP2 P6 appended `float32[] v_lap_mps` to LapGuidance."""
     digests = {
         name: hashlib.md5((MSG_DIR / f"{name}.msg").read_bytes()).hexdigest()
         for name in ("LapEvent", "LapGuidance")
     }
     assert digests == {
         "LapEvent": "ba79fcf3b4720849edd8c16b9c300c7c",
-        "LapGuidance": "833d1b7aee456dfc685f2b9750de39b6",
+        "LapGuidance": "2a8c858114a72d0636359455f619de64",  # P6 appended v_lap_mps
     }

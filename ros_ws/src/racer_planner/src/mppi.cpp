@@ -385,7 +385,7 @@ double MppiSolver::evaluate_sequence(const SolveInput& in, const Control* seq,
   return evaluate(in, make_ctx(in), seq, out, nullptr);
 }
 
-void MppiSolver::build_samples(const SolveInput&, double v_cap) {
+int MppiSolver::build_samples(const SolveInput& in, const Ctx& ctx, double v_cap) {
   const int T = horizon_;
   const int N = samples_;
   const double floor_mps = p_.speed_floor_mps;
@@ -411,10 +411,29 @@ void MppiSolver::build_samples(const SolveInput&, double v_cap) {
     const Control c{speeds[a % kArcSpeedValues], steer};
     for (int t = 0; t < T; ++t) vk[t] = c;
   }
+  // PLAN_PNP2 P6 memory proposals: the stored lap's commands replayed from the car's station. The
+  // station advances by the replayed speed, so each sample follows the stored lap's command at
+  // the place the rollout would be (before clipping).
+  const int mem = (p_.memory_samples > 0 && in.lap != nullptr && in.lap->active && in.lap->has_u)
+                      ? std::min(p_.memory_samples, kMaxMemorySamples)
+                      : 0;
+  static constexpr double kMemoryScale[kMaxMemorySamples] = {1.0, 0.9, 1.1};
+  const double dt = model_.dt();
+  for (int m = 0; m < mem; ++m) {
+    Control* vk = &v_[static_cast<std::size_t>(kStructuredSamples + m) * T];
+    double s_m = ctx.lap_s_now;
+    for (int t = 0; t < T; ++t) {
+      const double v_lap = kMemoryScale[m] * in.lap->u_speed_at(s_m);
+      vk[t].speed_cmd = snap(std::min(v_lap, in.lap->v_bound_at(s_m)));
+      vk[t].steering_cmd = clamp_double(in.lap->u_steering_at(s_m), steer_min_, steer_max_);
+      s_m += std::max(0.0, v_lap) * dt;
+    }
+  }
   // The rest: AR(1) noise around the nominal from the frozen table, the second half of the noise
   // samples being the negation of the first (antithetic).
   const double inno = std::sqrt(std::max(0.0, 1.0 - p_.beta * p_.beta));
-  const int M = N - kStructuredSamples;
+  const int first_noise = kStructuredSamples + mem;
+  const int M = N - first_noise;
   const int h = M / 2;
   for (int j = 0; j < M; ++j) {
     int set = j;
@@ -424,7 +443,7 @@ void MppiSolver::build_samples(const SolveInput&, double v_cap) {
       sign = -1.0;
     }
     const double* nz = &noise_[static_cast<std::size_t>(set) * T * 2];
-    Control* vk = &v_[static_cast<std::size_t>(kStructuredSamples + j) * T];
+    Control* vk = &v_[static_cast<std::size_t>(first_noise + j) * T];
     double e_s = 0.0, e_d = 0.0;
     for (int t = 0; t < T; ++t) {
       const double n1 = sign * nz[2 * t];
@@ -441,6 +460,7 @@ void MppiSolver::build_samples(const SolveInput&, double v_cap) {
           clamp_double(u_[t].steering_cmd + p_.sigma_steering_rad * e_d, steer_min_, steer_max_);
     }
   }
+  return mem;
 }
 
 SpeedLimiter MppiSolver::limiter_of(const SolveInput& in, const Ctx& ctx, const CostBreakdown& base,
@@ -491,7 +511,7 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
     c.speed_cmd = clamp_double(c.speed_cmd, 0.0, v_cap);
     c.steering_cmd = clamp_double(c.steering_cmd, steer_min_, steer_max_);
   }
-  build_samples(in, v_cap);
+  const int mem = build_samples(in, ctx, v_cap);
 
   // The rollouts: each sample's cost and collision flag, from the inputs and the samples only
   // (evaluate() is const), so they can be split across the pool's threads (PLAN_PNP2 P3).
@@ -528,6 +548,8 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
   }
   SolveOutput out;
   out.samples = N;
+  out.memory_samples = mem;
+  out.best_is_memory = best >= kStructuredSamples && best < kStructuredSamples + mem;
   out.best_cost = j_min;
   out.collision_fraction = static_cast<double>(hits) / N;
   out.all_collide = hits == N;

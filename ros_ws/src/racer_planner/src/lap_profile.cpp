@@ -60,6 +60,22 @@ double LapProfile::v_lap_at(double s_m) const {
   return v_lap[i] + f * (v_lap[i + 1] - v_lap[i]);
 }
 
+double LapProfile::u_speed_at(double s_m) const {
+  if (!active || !has_u || n < kLapProfileMinStations) return 0.0;
+  std::size_t i;
+  double f;
+  locate(*this, s_m, &i, &f);
+  return u_speed[i] + f * (u_speed[i + 1] - u_speed[i]);
+}
+
+double LapProfile::u_steering_at(double s_m) const {
+  if (!active || !has_u || n < kLapProfileMinStations) return 0.0;
+  std::size_t i;
+  double f;
+  locate(*this, s_m, &i, &f);
+  return u_steering[i] + f * (u_steering[i + 1] - u_steering[i]);
+}
+
 double lap_profile_judge_time(double stamp_s, double now_s, double sim_skew_tolerance_s) {
   if (!(sim_skew_tolerance_s > 0.0) || !std::isfinite(stamp_s) || !std::isfinite(now_s)) {
     return now_s;
@@ -124,6 +140,31 @@ LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q
   }
   out->has_v_lap = n_vl != 0;
   out->active = true;
+  return LapProfileStatus::kOk;
+}
+
+LapProfileStatus attach_lap_commands(const float* u_speed, const float* u_steering,
+                                     std::size_t n_speed, std::size_t n_steering, LapProfile* out) {
+  out->has_u = false;
+  if (n_speed == 0 && n_steering == 0) return LapProfileStatus::kOk;
+  const bool ok = [&] {
+    if (!out->active || n_speed != out->n || n_steering != out->n) return false;
+    if (u_speed == nullptr || u_steering == nullptr) return false;
+    for (std::size_t i = 0; i < out->n; ++i) {
+      if (!std::isfinite(u_speed[i]) || !std::isfinite(u_steering[i])) return false;
+      if (!(u_speed[i] >= 0.0f)) return false;
+    }
+    return true;
+  }();
+  if (!ok) {
+    out->active = false;
+    return LapProfileStatus::kBad;
+  }
+  for (std::size_t i = 0; i < out->n; ++i) {
+    out->u_speed[i] = static_cast<double>(u_speed[i]);
+    out->u_steering[i] = static_cast<double>(u_steering[i]);
+  }
+  out->has_u = true;
   return LapProfileStatus::kOk;
 }
 

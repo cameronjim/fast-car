@@ -182,7 +182,10 @@ def test_lap_event_and_lap_guidance_definitions_are_unchanged() -> None:
         name: hashlib.md5((MSG_DIR / f"{name}.msg").read_bytes()).hexdigest()
         for name in ("LapEvent", "LapGuidance")
     }
-    assert digests == {
-        "LapEvent": "ba79fcf3b4720849edd8c16b9c300c7c",
-        "LapGuidance": "2a8c858114a72d0636359455f619de64",  # P6 appended v_lap_mps
-    }
+    assert (
+        digests
+        == {
+            "LapEvent": "ba79fcf3b4720849edd8c16b9c300c7c",
+            "LapGuidance": "d6d710803595baeab0361799c1552774",  # P6 appended v_lap_mps, then u_speed/u_steering
+        }
+    )

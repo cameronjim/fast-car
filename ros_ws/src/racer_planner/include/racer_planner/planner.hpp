@@ -154,6 +154,9 @@ struct TickOutput {
   double best_still_cost = std::numeric_limits<double>::quiet_NaN();
   int clean_move = 0;
   int clean_still = 0;
+  // PLAN_PNP2 P6 memory proposals (SolveOutput).
+  int memory_samples = 0;
+  bool best_is_memory = false;
   double speed_floor_mps = 0.0;
   ConfidenceBinding confidence_binding = ConfidenceBinding::kNoTrack;
 };

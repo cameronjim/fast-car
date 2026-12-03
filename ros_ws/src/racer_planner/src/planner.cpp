@@ -410,6 +410,8 @@ SolveReport Planner::solve_impl(const TickInput& in) {
       out.best_still_cost = so.best_still_cost;
       out.clean_move = so.clean_move;
       out.clean_still = so.clean_still;
+      out.memory_samples = so.memory_samples;
+      out.best_is_memory = so.best_is_memory;
       if (so.speed_limiter == SpeedLimiter::kCap && confidence_ < 1.0 &&
           v_cap < speed_cap(lg, li, 1.0) - 1e-9) {
         // The cap is below what full track confidence would allow: the track's validity, not the

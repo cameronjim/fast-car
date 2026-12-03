@@ -230,6 +230,9 @@ class SessionData:
     tm_t: list[float] = field(default_factory=list)
     tm_cycle: list[int] = field(default_factory=list)
     tm_limiter: list[int] = field(default_factory=list)
+    #: PLAN_PNP2 P6 memory proposals: per timing message, whether the best sample was a memory
+    #: sample (None when the solve had no memory samples or the field is absent).
+    tm_memory_best: list[bool | None] = field(default_factory=list)
     tm_slowing: list[bool | None] = field(default_factory=list)
     tm_binding: list[int | None] = field(default_factory=list)
     # lap guidance: arrival, cap
@@ -303,6 +306,8 @@ def data_from_messages(
             binding = getattr(m, "confidence_binding", None)
             out.tm_slowing.append(None if slowing is None else bool(slowing))
             out.tm_binding.append(None if binding is None else int(binding))
+            mem = int(getattr(m, "memory_samples", 0) or 0)
+            out.tm_memory_best.append(bool(m.best_is_memory) if mem > 0 else None)
         elif topic == TOPIC_GUIDANCE:
             out.gd_t.append(t)
             out.gd_cap.append(float(m.v_cap_mps))
@@ -1062,6 +1067,8 @@ def learning_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
     braking = cur < BRAKE_CURRENT_A
     episodes = int(np.sum(braking[1:] & ~braking[:-1]) + (1 if braking.size and braking[0] else 0))
     laps_run = sum(1 for t, _ in d.pnp_events if a <= t <= b + 2.0)
+    i, j = np.searchsorted(d.tm_t, a), np.searchsorted(d.tm_t, b, side="right")
+    mem_ticks = [x for x in d.tm_memory_best[i:j] if x is not None]
     return {
         "laps_stored": stored,
         "laps_clean": clean,
@@ -1083,6 +1090,10 @@ def learning_block(d: SessionData, a: float, b: float) -> dict[str, Any]:
         "value_profile_mode": None if last is None else last.get("value_profile_mode"),
         "value_laps_used": [] if last is None else list(last.get("value_laps_used") or []),
         "value_age_laps": None if last is None else last.get("value_age_laps"),
+        # PLAN_PNP2 P6 memory proposals: the lap replayed and the share of solves it won
+        "memory_lap": None if last is None else last.get("memory_lap"),
+        "memory_ticks": len(mem_ticks),
+        "memory_best_share": (sum(mem_ticks) / len(mem_ticks)) if mem_ticks else None,
     }
 
 
@@ -1429,6 +1440,11 @@ def markdown(doc: dict[str, Any]) -> str:
             lines.append(
                 f"Value ({ln['value_profile_mode']}): from laps {ln.get('value_laps_used')}, "
                 f"newest {ln.get('value_age_laps')} laps old at the end."
+            )
+        if ln.get("memory_ticks"):
+            lines.append(
+                f"Memory proposals: lap {ln.get('memory_lap')} replayed, best sample in "
+                f"{100.0 * ln['memory_best_share']:.0f}% of {ln['memory_ticks']} solves."
             )
         lines.append("")
         if r["blips"]:

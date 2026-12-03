@@ -153,6 +153,7 @@ def test_argument_defaults() -> None:
         "K6",
         "K7",
         "K8",
+        "K8M",
     ]
     assert declared["lap_source"].choices == ["start_scan", "map_pose", "camera", "truth"]
 
@@ -1248,7 +1249,7 @@ def test_lap_memory_parameters_still_accept_truth_for_the_sim_runner(tmp_path) -
 
 
 @pytest.mark.parametrize(
-    "variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6", "K7", "K8"]
+    "variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6", "K7", "K8", "K8M"]
 )
 def test_lap_mode_v1_with_the_camera_launches_with_each_variant(
     monkeypatch, tmp_path, variant
@@ -1713,6 +1714,15 @@ def test_k7_is_k6_with_the_margin_bound_only() -> None:
     lap, planner = m.DV1_VARIANTS["K7"]
     assert planner == k6_planner
     assert lap == {**k6_lap, "bound_mode": "margin"}
+
+
+def test_k8m_is_k8_with_memory_proposals_only() -> None:
+    m = _module()
+    k8_lap, k8_planner = m.DV1_VARIANTS["K8"]
+    lap, planner = m.DV1_VARIANTS["K8M"]
+    assert lap == {**k8_lap, "memory_proposals": True}
+    assert planner == {**k8_planner, "memory_samples": m.K8M_MEMORY_SAMPLES}
+    assert m.K8M_MEMORY_SAMPLES == 3
 
 
 def test_k8_is_k7_with_the_value_updated_every_lap_only() -> None:

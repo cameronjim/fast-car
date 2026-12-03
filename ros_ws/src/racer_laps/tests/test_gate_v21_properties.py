@@ -16,12 +16,16 @@ from scripted_car import BAND_M, LAP_M, Car, park_and_scan
 )
 @given(
     length=st.floats(min_value=4.8, max_value=6.2),
-    delay=st.floats(min_value=0.3, max_value=0.6),
+    # from 0.3 m plus one odometry step (0.02 m): the scripted car stops up to a step past each
+    # target, so the candidates can place the line up to 0.02 m late, and a scan exactly 0.3 m
+    # after the true line can be just short of the `past` rule (hypothesis found length
+    # 4.870008748076098 at delay 0.3 on 2026-12-02). Same quantisation as the length boundary.
+    delay=st.floats(min_value=0.32, max_value=0.6),
 )
 def test_missed_equals_the_crossing_length_above_the_estimate_plus_the_band(
     length: float, delay: float
 ) -> None:
-    """For any decision delay from 0.3 to 0.6 m after the line (the `past` rule), for crossings
+    """For any decision delay from 0.32 to 0.6 m after the line (the `past` rule), for crossings
     inside the innovation band and for those beyond it (accepted once the station is uncertain)."""
     # the boundary itself is within the odometry quantisation (0.02 m): not decided by a property
     if abs(length - (LAP_M + BAND_M)) < 0.04:

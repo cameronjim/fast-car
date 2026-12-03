@@ -50,6 +50,16 @@ double LapProfile::q_at(double s_m) const {
   return q[i] + f * (q[i + 1] - q[i]);
 }
 
+double LapProfile::v_lap_at(double s_m) const {
+  if (!active || !has_v_lap || n < kLapProfileMinStations) {
+    return std::numeric_limits<double>::infinity();
+  }
+  std::size_t i;
+  double f;
+  locate(*this, s_m, &i, &f);
+  return v_lap[i] + f * (v_lap[i + 1] - v_lap[i]);
+}
+
 double lap_profile_judge_time(double stamp_s, double now_s, double sim_skew_tolerance_s) {
   if (!(sim_skew_tolerance_s > 0.0) || !std::isfinite(stamp_s) || !std::isfinite(now_s)) {
     return now_s;
@@ -61,9 +71,18 @@ double lap_profile_judge_time(double stamp_s, double now_s, double sim_skew_tole
 LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q, std::size_t n_s,
                                   std::size_t n_v, std::size_t n_q, double stamp_s, double now_s,
                                   LapProfile* out) {
+  return make_lap_profile(s, v, q, nullptr, n_s, n_v, n_q, 0, stamp_s, now_s, out);
+}
+
+LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q, const float* vl,
+                                  std::size_t n_s, std::size_t n_v, std::size_t n_q,
+                                  std::size_t n_vl, double stamp_s, double now_s, LapProfile* out) {
   out->active = false;
-  if (n_s == 0 && n_v == 0 && n_q == 0) return LapProfileStatus::kNone;
+  if (n_s == 0 && n_v == 0 && n_q == 0) {
+    return n_vl == 0 ? LapProfileStatus::kNone : LapProfileStatus::kBad;
+  }
   if (n_s != n_v || n_s != n_q) return LapProfileStatus::kBad;
+  if (n_vl != 0 && (n_vl != n_s || vl == nullptr)) return LapProfileStatus::kBad;
   const std::size_t n = n_s;
   if (n < kLapProfileMinStations || n > kLapProfileCapacity) return LapProfileStatus::kBad;
   if (s == nullptr || v == nullptr || q == nullptr) return LapProfileStatus::kBad;
@@ -82,6 +101,9 @@ LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q
   for (std::size_t i = 0; i < n; ++i) {
     if (!(v[i] >= 0.0f)) return LapProfileStatus::kBad;
   }
+  for (std::size_t i = 0; i < n_vl; ++i) {
+    if (!std::isfinite(vl[i]) || !(vl[i] >= 0.0f)) return LapProfileStatus::kBad;
+  }
   for (std::size_t i = 0; i + 1 < n; ++i) {
     if (!(static_cast<double>(q[i + 1]) <= static_cast<double>(q[i]) + kLapCostToGoToleranceS)) {
       return LapProfileStatus::kBad;
@@ -98,7 +120,9 @@ LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q
   for (std::size_t i = 0; i < n; ++i) {
     out->v_bound[i] = static_cast<double>(v[i]);
     out->q[i] = static_cast<double>(q[i]);
+    out->v_lap[i] = n_vl != 0 ? static_cast<double>(vl[i]) : 0.0;
   }
+  out->has_v_lap = n_vl != 0;
   out->active = true;
   return LapProfileStatus::kOk;
 }

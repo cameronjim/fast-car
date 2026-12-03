@@ -604,6 +604,10 @@ K4_GATE_BARRIER_MARGIN = 1.0
 K4_GATE_BARRIER_STEPS = 6
 #: K6 (docs/notes/pnp-dv1-k4-dev-2026-11.md): K5 with the barrier on the first 4 plan steps (0.2 s).
 K6_GATE_BARRIER_STEPS = 4
+#: K8 (PLAN_PNP2 P6): Q from the newest 3 stored laps (Racing-LMPC-ROS2's lap count), and the end
+#: speed cost in seconds per m/s over the fastest of those laps (estimated).
+K8_VALUE_LAPS = 3
+K8_W_LAP_END_SPEED = 1.0
 DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
     "registered": ({}, {}),
     "K1": (
@@ -711,6 +715,30 @@ DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
             "gate_barrier_margin": K4_GATE_BARRIER_MARGIN,
             "gate_barrier_steps": K6_GATE_BARRIER_STEPS,
             "gate_barrier_predicted": True,
+        },
+    ),
+    # K8 (PLAN_PNP2 P6, development): K7 with the value updated every lap. Q(s, v) is the time to
+    # go of the newest 3 stored laps, and a rollout that ends faster than any of them drove at
+    # that station pays for it (a state outside the stored laps has no known time to go). K3's
+    # updating value drove into the TTC band; K8 keeps K6's barrier and K7's bound.
+    "K8": (
+        {
+            **_DV1_COMMON_LAP,
+            "value_profile_mode": "update",
+            "value_laps": K8_VALUE_LAPS,
+            "value_end_speed": True,
+            "bound_hold_after_doubtful": True,
+            "ttc_warning_zone_laps": K3S_TTC_ZONE_LAPS,
+            "bound_mode": "margin",
+        },
+        {
+            "lap_station_mode": "track",
+            "lap_reward_mode": "replace",
+            "w_gate_barrier": K4_W_GATE_BARRIER,
+            "gate_barrier_margin": K4_GATE_BARRIER_MARGIN,
+            "gate_barrier_steps": K6_GATE_BARRIER_STEPS,
+            "gate_barrier_predicted": True,
+            "w_lap_end_speed": K8_W_LAP_END_SPEED,
         },
     ),
 }

@@ -279,3 +279,55 @@ TEST(LapProfileLookup, AnInactiveProfileConstrainsNothing) {
   EXPECT_TRUE(std::isinf(p.v_bound_at(1.0)));
   EXPECT_EQ(p.q_at(1.0), 0.0);
 }
+
+// PLAN_PNP2 P6: the optional v_lap array (LapGuidance v_lap_mps).
+namespace {
+LapProfileStatus make_with(const Msg& m, const std::vector<float>& vl, LapProfile* out) {
+  return make_lap_profile(m.s.data(), m.v.data(), m.q.data(), vl.data(), m.s.size(), m.v.size(),
+                          m.q.size(), vl.size(), m.stamp, m.now, out);
+}
+}  // namespace
+
+TEST(LapProfileVLap, AbsentIsTheProfileBeforeItAndLooksUpAsInfinity) {
+  Msg m;
+  LapProfile p;
+  ASSERT_EQ(make_with(m, {}, &p), LapProfileStatus::kOk);
+  EXPECT_FALSE(p.has_v_lap);
+  EXPECT_TRUE(std::isinf(p.v_lap_at(2.0)));
+  LapProfile old;
+  ASSERT_EQ(m.make(&old), LapProfileStatus::kOk);
+  EXPECT_FALSE(old.has_v_lap);
+}
+
+TEST(LapProfileVLap, PresentIsCopiedAndInterpolatedLikeTheBound) {
+  Msg m;
+  std::vector<float> vl;
+  for (std::size_t i = 0; i < m.s.size(); ++i) vl.push_back(0.5f + 0.01f * static_cast<float>(i));
+  LapProfile p;
+  ASSERT_EQ(make_with(m, vl, &p), LapProfileStatus::kOk);
+  EXPECT_TRUE(p.has_v_lap);
+  EXPECT_NEAR(p.v_lap_at(1.0), 0.5, 1e-6);
+  EXPECT_NEAR(p.v_lap_at(1.25), 0.525, 1e-6);
+  EXPECT_NEAR(p.v_lap_at(0.0), 0.5, 1e-6);   // before s0: the first value
+  EXPECT_NEAR(p.v_lap_at(99.0), 1.1, 1e-6);  // beyond: the last value
+  p.active = false;
+  EXPECT_TRUE(std::isinf(p.v_lap_at(1.0)));
+}
+
+TEST(LapProfileVLap, AWrongLengthANegativeOrANonFiniteValueIsRefused) {
+  Msg m;
+  LapProfile p;
+  std::vector<float> vl(m.s.size(), 0.8f);
+  EXPECT_EQ(make_with(m, std::vector<float>(m.s.size() - 1, 0.8f), &p), LapProfileStatus::kBad);
+  EXPECT_FALSE(p.active);
+  vl[3] = -0.1f;
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  vl[3] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  vl[3] = std::numeric_limits<float>::infinity();
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  // v_lap without the three arrays is not "no profile"
+  Msg none(0);
+  EXPECT_EQ(make_with(none, {0.5f, 0.5f}, &p), LapProfileStatus::kBad);
+  EXPECT_EQ(make_with(none, {}, &p), LapProfileStatus::kNone);
+}

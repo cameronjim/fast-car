@@ -950,6 +950,19 @@ def test_learning_block_reports_the_k7_margin_bound():
     assert sc.learning_block(_learning_data("laps_stored", 5, 5), 0.0, 120.0)["bound_mode"] is None
 
 
+def test_learning_block_reports_the_value_laps_and_age():
+    # PLAN_PNP2 P6: K8 updates the value every lap, so its age is 1 lap
+    d = _learning_data("laps_stored", 5, 5)
+    _t, st = d.pnp_status[-1]
+    st.update({"value_profile_mode": "update", "value_laps_used": [3, 4, 5], "value_age_laps": 1})
+    ln = sc.learning_block(d, 0.0, 120.0)
+    assert ln["value_laps_used"] == [3, 4, 5] and ln["value_age_laps"] == 1
+    assert ln["value_profile_mode"] == "update"
+    assert (
+        sc.learning_block(_learning_data("laps_stored", 5, 5), 0.0, 120.0)["value_age_laps"] is None
+    )
+
+
 def test_operator_marks_are_placed_on_the_bag_time_line(tmp_path):
     # PLAN_PNP2 P1: the app's marks (wall clock) against braking episodes in the bag
     import json

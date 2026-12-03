@@ -146,6 +146,12 @@ class LapConfig:
     #: (a_lat_max_mps2) defaults.
     margin_clearance_ref_m: float = 0.15
     margin_a_lat_mps2: float = 2.0
+    #: PLAN_PNP2 P6 (K8): with `value_profile_mode: update`, Q from the newest `value_laps`
+    #: stored laps (0: every stored lap, as registered). `value_end_speed` publishes
+    #: `v_lap_mps`, the fastest those laps drove per station, so the planner can charge a
+    #: rollout that ends faster than any lap behind Q (the planner's `w_lap_end_speed`).
+    value_laps: int = 0
+    value_end_speed: bool = False
 
     def __post_init__(self) -> None:
         if self.lap_source not in LAP_SOURCES:
@@ -181,6 +187,8 @@ class LapConfig:
                 raise ValueError(f"{name} must be finite and positive, got {x}")
         if self.ttc_warning_zone_laps < 0:
             raise ValueError("ttc_warning_zone_laps must not be negative")
+        if self.value_laps < 0:
+            raise ValueError("value_laps must not be negative")
         if not (
             self.station_uncertainty_rate >= 0.0
             and self.station_uncertainty_cap_m >= 0.0
@@ -246,6 +254,8 @@ class Guidance:
     s_m: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
     v_ref_mps: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
     cost_to_go_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
+    #: PLAN_PNP2 P6: empty unless `value_end_speed` (then one per station of `s_m`).
+    v_lap_mps: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
 
 
 class LapMemory:
@@ -265,6 +275,7 @@ class LapMemory:
             value_profile_mode=cfg.value_profile_mode,
             zone_floor_mode=cfg.zone_floor_mode,
             bound_mode=cfg.bound_mode,
+            value_laps=cfg.value_laps,
         )
         #: K7: the stations (this lap's wheel distance) of the caution zones made on the lap.
         self._lap_cautions: list[float] = []
@@ -953,7 +964,12 @@ class LapMemory:
             )
             if s.shape[0] < 2:
                 return self._held(empty)
-            return self._held(Guidance(self.lap_in_progress, self._cap_for_guidance(), s, v, q))
+            v_lap = np.zeros(0)
+            if self.cfg.value_end_speed:
+                v_lap = np.maximum(self.station_set.v_lap_at(s), 0.0)
+            return self._held(
+                Guidance(self.lap_in_progress, self._cap_for_guidance(), s, v, q, v_lap)
+            )
         cap = self._cap_this_lap
         if not self.detector.started or self.detector.laps_completed < 1:
             return Guidance(self.lap_in_progress, cap)
@@ -992,7 +1008,7 @@ class LapMemory:
         for b, e in zip(bins.tolist(), eff.tolist(), strict=True):
             if math.isfinite(e):
                 self._bound_bins[b] = max(self._bound_bins.get(b, -math.inf), e)
-        return Guidance(g.lap_index, g.v_cap_mps, g.s_m, v, g.cost_to_go_s)
+        return Guidance(g.lap_index, g.v_cap_mps, g.s_m, v, g.cost_to_go_s, g.v_lap_mps)
 
     def _cap_for_guidance(self) -> float:
         if self.gate is None:
@@ -1046,6 +1062,12 @@ class LapMemory:
             out["not_stored"] = [
                 {"lap": lap, "reason": why} for lap, ok, why, _ in clean if not ok
             ][-10:]
+            # PLAN_PNP2 P6: which laps the value comes from, and how many laps old the newest is
+            # (1 while it updates every lap; it grows when Q is frozen or laps go unstored)
+            value = self.station_set.value_lap_indices
+            out["value_profile_mode"] = self.cfg.value_profile_mode
+            out["value_laps_used"] = value
+            out["value_age_laps"] = self.lap_in_progress - max(value) if value else -1
             if self.cfg.bound_mode == "margin":
                 # PLAN_PNP2 P4 (K7): the bound's range and what the last laps did to it
                 b = self.station_set.margin_bound

@@ -391,6 +391,10 @@ class MppiPlannerNode : public rclcpp::Node {
       mp.lap_value_gain = declare_double(
           "lap_value_gain", mp.lap_value_gain, 0.0, 10.0,
           "Multiplies the lap profile's cost-to-go reward (lap_reward_mode replace); 1 unchanged.");
+      mp.w_lap_end_speed = declare_double(
+          "w_lap_end_speed", mp.w_lap_end_speed, 0.0, 100.0,
+          "PLAN_PNP2 P6 (K8): seconds per m/s a rollout pays for ending faster than the fastest "
+          "stored lap there (LapGuidance v_lap_mps); 0 off.");
       mp.w_gate_barrier = declare_double(
           "w_gate_barrier", mp.w_gate_barrier, 0.0, 1e4,
           "Cost of every step of the first 0.3 s of a plan whose predicted time to collision is "
@@ -796,8 +800,9 @@ class MppiPlannerNode : public rclcpp::Node {
         lap_profile_judge_time(profile_stamp_s, now_s, sim_guidance_clock_skew_s_);
     if (judge_s != now_s) guidance_skew_bridged_.fetch_add(1, std::memory_order_relaxed);
     const LapProfileStatus st = make_lap_profile(
-        msg->s_m.data(), msg->v_ref_mps.data(), msg->cost_to_go_s.data(), msg->s_m.size(),
-        msg->v_ref_mps.size(), msg->cost_to_go_s.size(), profile_stamp_s, judge_s, &lap_profile_);
+        msg->s_m.data(), msg->v_ref_mps.data(), msg->cost_to_go_s.data(), msg->v_lap_mps.data(),
+        msg->s_m.size(), msg->v_ref_mps.size(), msg->cost_to_go_s.size(), msg->v_lap_mps.size(),
+        profile_stamp_s, judge_s, &lap_profile_);
     guidance_profile_bad_ = st == LapProfileStatus::kBad;
     if (st == LapProfileStatus::kBad) {
       ++guidance_profile_bad_count_;

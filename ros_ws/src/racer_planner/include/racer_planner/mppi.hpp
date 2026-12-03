@@ -99,6 +99,12 @@ struct MppiParams {
   // value term pays w_progress * v_cap per second of the stored lap gained, about v_cap / v_lap1
   // times the progress term per metre when the profile is the slow first lap.
   double lap_value_gain = 1.0;
+  // PLAN_PNP2 P6 (K8, 0 off): Q(s, v) knows the time to go only for states the stored laps
+  // reached. A rollout that ends at station s faster than v_lap(s) (the fastest lap behind Q
+  // there, LapGuidance v_lap_mps) adds w_progress * v_cap * w_lap_end_speed * (v_end - v_lap),
+  // seconds per m/s in the units of the cost-to-go term, to lap_trust. Not scaled by
+  // lap_value_gain, and nothing without v_lap.
+  double w_lap_end_speed = 0.0;
   // Gate barrier (0 off): over the same first kGateCostSteps steps as the gate aware cost, every
   // forward step whose ttc_k is under gate_barrier_margin * ttc_warning_s adds w_gate_barrier.
   // Unlike the soft hinge it costs nothing outside that band and a fixed amount inside it, so

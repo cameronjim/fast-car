@@ -25,6 +25,9 @@ Publishes
                                 similarity was computed on, before the blur, one per processed
                                 frame, same stamp as /lap/similarity. It is the exact input of
                                 LapCounter, so a bag of it replays the counter.
+  /lap/shadow/event std_msgs/String  with descriptor_bundle only (PLAN_PNP2 P10): the events of a
+                                second counter on the learned descriptor's similarity (same keys
+                                plus model_id). Shadow: nothing reads it, /lap/event is unchanged.
   /lap/status  std_msgs/String  JSON at status_period_s (1 s): state, similarity, laps, last_lap_s,
                                 best_lap_s, armed, speed_mps, distance_m, heading_turns, odom_seen,
                                 and what it knows of its inputs (outside review of brief 51c):
@@ -33,7 +36,9 @@ Publishes
                                 reset_id, odom_age_s, odom_fresh. The status repeats on a timer
                                 whether or not images arrive: these keys tell a dead camera apart.
                                 With driving_reference also lap_gate_m, window_close_m,
-                                window_open, missed_streak and missed_laps (P5).
+                                window_open, missed_streak and missed_laps (P5). With
+                                descriptor_bundle also shadow: model_id, state, laps, similarity,
+                                last_lap_s.
 Serves
   /lap_counter/reset  std_srvs/Trigger  forget the reference and the count; the next frame
                       becomes the new reference (call it with the car at the start line).
@@ -75,6 +80,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from racer_perception.lap_counter import LapConfig, LapCounter
+from racer_perception.lap_descriptor import ShadowCounter, load_descriptor
 from racer_perception.lap_frames import REDUCTIONS, FrameDecodeError, cv2_available, decode_gray
 from racer_perception.throttle import FrameThrottle
 
@@ -121,6 +127,14 @@ class LapCounterNode(Node):
         declare("status_topic", "/lap/status", "JSON String, every status_period_s.")
         declare("similarity_topic", "/lap/similarity", "PointStamped, x = similarity per frame.")
         declare("thumb_topic", "/lap/thumb", "mono8 Image, the thumbnail per processed frame.")
+        declare(
+            "descriptor_bundle",
+            "",
+            "PLAN_PNP2 P10: a learned lap descriptor bundle run in SHADOW (a second counter on the "
+            "learned similarity, events on shadow_event_topic only). Empty: off. A bundle that "
+            "does not load is a refusal (the node does not start).",
+        )
+        declare("shadow_event_topic", "/lap/shadow/event", "JSON String, the shadow's laps.")
         declare("status_period_s", 1.0, "Seconds between /lap/status messages.")
         declare(
             "rate_hz",
@@ -233,6 +247,10 @@ class LapCounterNode(Node):
         if self._reduction not in REDUCTIONS:
             raise ValueError(f"decode_reduction must be one of {list(REDUCTIONS)}")
         self._counter = LapCounter(cfg)
+        self._shadow: ShadowCounter | None = None
+        if str(get("descriptor_bundle")):
+            # DescriptorRefused propagates: a bundle that does not match never runs, even in shadow
+            self._shadow = ShadowCounter(cfg, load_descriptor(str(get("descriptor_bundle"))))
         self._throttle = FrameThrottle(float(get("rate_hz")))
 
         sensor_qos = QoSProfile(
@@ -250,6 +268,11 @@ class LapCounterNode(Node):
             PointStamped, str(get("similarity_topic")), out_qos
         )
         self._thumb_pub = self.create_publisher(Image, str(get("thumb_topic")), out_qos)
+        self._shadow_pub = (
+            self.create_publisher(String, str(get("shadow_event_topic")), out_qos)
+            if self._shadow is not None
+            else None
+        )
         self.create_subscription(
             CompressedImage, str(get("image_topic")), self._on_image, sensor_qos
         )
@@ -272,17 +295,28 @@ class LapCounterNode(Node):
             f"{cfg.min_lap_time_s} s and {cfg.min_lap_distance_m} m; reference at the first "
             f"frame at {cfg.start_speed_mps} m/s or more, or on /lap_counter/reset"
         )
+        if self._shadow is not None:
+            th = self._shadow.counter.cfg
+            self.get_logger().info(
+                f"learned lap descriptor {self._shadow.desc.model_id} in SHADOW on "
+                f"{get('shadow_event_topic')}: similarity >= {th.similarity_threshold:.3f} "
+                f"(rearm < {th.rearm_threshold:.3f}); it never changes /lap/event"
+            )
 
     def _now_s(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _on_odom(self, msg: Odometry) -> None:
-        self._counter.update_odom(
-            self._now_s(), float(msg.twist.twist.linear.x), float(msg.pose.pose.position.x)
-        )
+        t, v, x = self._now_s(), float(msg.twist.twist.linear.x), float(msg.pose.pose.position.x)
+        self._counter.update_odom(t, v, x)
+        if self._shadow is not None:
+            self._shadow.update_odom(t, v, x)
 
     def _on_yaw_odom(self, msg: Odometry) -> None:
-        self._counter.update_yaw_rate(self._now_s(), float(msg.twist.twist.angular.z))
+        t, r = self._now_s(), float(msg.twist.twist.angular.z)
+        self._counter.update_yaw_rate(t, r)
+        if self._shadow is not None:
+            self._shadow.update_yaw_rate(t, r)
 
     def _on_image(self, msg: CompressedImage) -> None:
         now = self._now_s()
@@ -302,6 +336,8 @@ class LapCounterNode(Node):
         if before != self._counter.state:
             self.get_logger().info("reference captured: counting laps from here")
         self._publish_frame_record(msg, now)
+        if self._shadow is not None:
+            self._step_shadow(now)
         if event is not None:
             self._event_pub.publish(String(data=_json(event.to_dict())))
             if event.missed:
@@ -317,6 +353,16 @@ class LapCounterNode(Node):
                 f"{'' if event.reference is None else f' ({event.reference})'}, "
                 f"{event.distance_m:.2f} m"
             )
+
+    def _step_shadow(self, now_s: float) -> None:
+        """The shadow counter on the frame the live counter just processed (after the live
+        counter's work and its records, so the live path's timing is unchanged)."""
+        assert self._shadow is not None and self._shadow_pub is not None
+        event = self._shadow.update_thumb(now_s, self._counter.last_thumb)
+        if event is not None:
+            d = event.to_dict()
+            d["model_id"] = self._shadow.desc.model_id
+            self._shadow_pub.publish(String(data=_json(d)))
 
     def _publish_frame_record(self, msg: CompressedImage, now_s: float) -> None:
         """/lap/similarity and /lap/thumb for the frame just processed (recording only)."""
@@ -342,6 +388,8 @@ class LapCounterNode(Node):
 
     def _on_reset(self, _request, response):
         self._counter.reset(capture_next_frame=True)
+        if self._shadow is not None:
+            self._shadow.reset(capture_next_frame=True)
         response.success = True
         response.message = (
             "reset: the next frame becomes the reference, laps back to 0 "
@@ -352,6 +400,8 @@ class LapCounterNode(Node):
 
     def _publish_status(self) -> None:
         status = {**self._counter.status(), **self._counter.freshness(self._now_s())}
+        if self._shadow is not None:
+            status["shadow"] = self._shadow.status()
         self._status_pub.publish(String(data=_json(status)))
 
     def _log_stats(self) -> None:

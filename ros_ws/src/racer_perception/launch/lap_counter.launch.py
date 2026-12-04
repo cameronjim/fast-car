@@ -61,6 +61,14 @@ ARGUMENTS = {
     ),
     "window_floor": ("0.7", "With driving_reference: lowest window peak that counts (P5).", float),
     "peak_fall": ("0.15", "With driving_reference: fall after a window peak (P5).", float),
+    "descriptor_bundle": (
+        "",
+        (
+            "PLAN_PNP2 P10: a learned lap descriptor bundle run in shadow (/lap/shadow/event); "
+            "empty: off. /lap/event is unchanged either way."
+        ),
+        str,
+    ),
 }
 
 

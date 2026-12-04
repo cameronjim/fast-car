@@ -81,12 +81,14 @@ if str(_PERCEPTION) not in sys.path:
 
 from racer_perception.lap_counter import (
     STATE_RUNNING,
+    STATE_WAITING,
     LapConfig,
     LapCounter,
     LapEvent,
     make_signature,
     resize_area,
 )
+from racer_perception.lap_descriptor import LapDescriptor, load_descriptor, shadow_config
 from racer_perception.lap_frames import decode_gray
 from racer_perception.throttle import FrameThrottle
 
@@ -160,8 +162,13 @@ def replay(
     reduction: int = DEFAULT_REDUCTION,
     decode: Callable[[bytes, int], Any] = decode_gray,
     keep_frames: bool = False,
+    descriptor: LapDescriptor | None = None,
 ) -> ReplayResult:
-    """Run messages (in clock order) through a LapCounter exactly as lap_counter_node would."""
+    """Run messages (in clock order) through a LapCounter exactly as lap_counter_node would.
+
+    With `descriptor` (PLAN_PNP2 P10, the A/B selector) the counter compares the learned
+    embeddings of the same signatures instead of the signatures, as the node's shadow counter
+    does; `cfg` should then carry the bundle's thresholds (shadow_config)."""
     counter = LapCounter(cfg)
     throttle = FrameThrottle(rate_hz)
     out = ReplayResult(cfg=cfg)
@@ -189,17 +196,18 @@ def replay(
                 except Exception:  # noqa: BLE001 - one bad frame must not end a replay
                     out.frames_failed += 1
                     continue
-            if keep_frames:
-                out.frames.append(
-                    FrameSample(
-                        m.t,
-                        make_signature(gray, cfg),
-                        counter.distance_m,
-                        counter.speed_mps,
-                    )
-                )
             before = counter.state
-            event = counter.update_frame(m.t, gray)
+            if descriptor is None:
+                vec = make_signature(gray, cfg) if keep_frames else None
+                event = counter.update_frame(m.t, gray)
+            else:
+                waiting = counter.state == STATE_WAITING
+                vec = descriptor.embed(
+                    make_signature(gray, cfg, cfg.min_reference_std if waiting else 0.0)
+                )
+                event = counter.update_signature(m.t, vec)
+            if keep_frames:
+                out.frames.append(FrameSample(m.t, vec, counter.distance_m, counter.speed_mps))
             out.frames_processed += 1
             if before != counter.state:
                 out.reference_time_s = m.t
@@ -1095,6 +1103,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replay a bag with /lap/status as one run (default: one fresh counter per run)",
     )
+    parser.add_argument(
+        "--similarity",
+        choices=["cosine", "learned"],
+        default="cosine",
+        help="A/B selector (PLAN_PNP2 P10): the registered cosine signature (default) or the "
+        "learned descriptor of --descriptor-bundle, with the bundle's thresholds (--param still "
+        "overrides them)",
+    )
+    parser.add_argument("--descriptor-bundle", type=Path, help="a learned lap descriptor bundle")
     parser.add_argument("--lap-length-m", type=float, help="peak table: the lap length (m)")
     parser.add_argument(
         "--first-crossing-m",
@@ -1118,8 +1135,22 @@ def main(argv: list[str] | None = None) -> int:
             "give either a bag or --images FOLDER or --thumbs FILE, only one of them "
             "(or --split-run NAME instead)"
         )
-    cfg = parse_params(args.param, LapConfig())
     notes: list[str] = []
+    descriptor: LapDescriptor | None = None
+    if args.similarity == "learned":
+        if args.descriptor_bundle is None:
+            raise SystemExit("--similarity learned needs --descriptor-bundle DIR")
+        descriptor = load_descriptor(args.descriptor_bundle)  # a mismatch refuses
+        cfg = parse_params(args.param, shadow_config(LapConfig(), descriptor))
+        notes.append(
+            f"learned similarity: descriptor {descriptor.model_id}, similarity >= "
+            f"{cfg.similarity_threshold:.3f}, rearm < {cfg.rearm_threshold:.3f}, window floor "
+            f"{cfg.window_floor:.3f}"
+        )
+    else:
+        if args.descriptor_bundle is not None:
+            raise SystemExit("--descriptor-bundle needs --similarity learned")
+        cfg = parse_params(args.param, LapConfig())
     log = CounterLog()
     if args.thumbs is not None:
         if not args.thumbs.is_file():
@@ -1194,7 +1225,12 @@ def main(argv: list[str] | None = None) -> int:
     summary: list[str] = []
     for title, run_messages, run_cfg, (a, b) in runs:
         result = replay(
-            run_messages, run_cfg, args.rate_hz, args.decode_reduction, keep_frames=args.peak_table
+            run_messages,
+            run_cfg,
+            args.rate_hz,
+            args.decode_reduction,
+            keep_frames=args.peak_table,
+            descriptor=descriptor,
         )
         if args.thumbs is not None and not thumbs_are_exact(args.thumbs):
             result.frame_kind = "image"

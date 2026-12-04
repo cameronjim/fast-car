@@ -65,6 +65,11 @@ Prototype switch (owner decision 29, default off):
   ratio to 1.25 times the lap length, or a missed lap placed by odometry (`anchor: odometry`,
   doubtful in the lap memory); events say which reference scored. With false nothing extra is
   passed. `profile:=prototype` and `profile:=lean` set true (P5).
+* `lap_descriptor_bundle` (default empty, PLAN_PNP2 P10): a learned lap descriptor bundle passed to
+  the lap counter this launch starts, which runs a second counter on the learned similarity in
+  shadow (`/lap/shadow/event`, a `shadow` block in `/lap/status`). The live count is unchanged; a
+  bundle that does not load stops the counter (logged, the driver keeps running). Empty passes
+  nothing.
 * `dynamics_mlp_float32` (default false, owner decision 30): the planner evaluates the learned MLP
   in single precision, about 1e-7 relative from the double pass, checked against the bundle's
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
@@ -863,6 +868,7 @@ def _log_exit(label: str, note: str):
 
 DRIVING_REFERENCE_ARG = "driving_reference"
 LAP_GATE_RATIO_ARG = "lap_gate_ratio"
+LAP_DESCRIPTOR_ARG = "lap_descriptor_bundle"
 MONITOR_ARG = "monitor"
 MONITOR_NODE_NAME = "pnp_monitor_node"
 
@@ -892,6 +898,7 @@ def lap_counter_actions(
     rate_hz: float = 15.0,
     driving_reference: bool = False,
     lap_gate_ratio: float = 0.85,
+    descriptor_bundle: str = "",
 ) -> list:
     """Start the camera lap counter and reset it once. A failure of the counter (OpenCV missing,
     exit code 3, or the package absent) is logged and never stops the driver."""
@@ -920,6 +927,8 @@ def lap_counter_actions(
                 if driving_reference
                 else []
             ),
+            # PLAN_PNP2 P10: the learned descriptor in shadow, only when a bundle is named
+            *([("descriptor_bundle", descriptor_bundle)] if descriptor_bundle else []),
         ],
     )
 
@@ -1198,6 +1207,7 @@ def _make_actions(context: LaunchContext) -> list:
     )
     if not 0.0 < lap_gate_ratio <= 1.0:
         raise RuntimeError(f"pnp.launch.py: lap_gate_ratio must be in (0, 1], got {lap_gate_ratio}")
+    lap_descriptor = LaunchConfiguration(LAP_DESCRIPTOR_ARG, default="").perform(context).strip()
     lap_rate_hz = float(arg("lap_rate_hz"))
     if not math.isfinite(lap_rate_hz):
         raise RuntimeError(f"pnp.launch.py: lap_rate_hz must be finite, got {lap_rate_hz}")
@@ -1395,7 +1405,7 @@ def _make_actions(context: LaunchContext) -> list:
             )
         else:
             actions += lap_counter_actions(
-                require_counter, lap_rate_hz, driving_reference, lap_gate_ratio
+                require_counter, lap_rate_hz, driving_reference, lap_gate_ratio, lap_descriptor
             )
         if camera_topic is None:
             actions.append(lap_counter_reset_action())
@@ -1692,6 +1702,15 @@ def generate_launch_description() -> LaunchDescription:
                     "lap placed by odometry (S4, PLAN_PNP P5). Only for the counter started here. "
                     "false (profile none): the registered counter, nothing extra passed. "
                     "profile:=prototype and profile:=lean set true."
+                ),
+            ),
+            DeclareLaunchArgument(
+                LAP_DESCRIPTOR_ARG,
+                default_value="",
+                description=(
+                    "PLAN_PNP2 P10: a learned lap descriptor bundle for the camera lap counter "
+                    "this launch starts, run in SHADOW (/lap/shadow/event); the live count and "
+                    "/lap/event are unchanged. Empty (default): nothing extra passed."
                 ),
             ),
             DeclareLaunchArgument(

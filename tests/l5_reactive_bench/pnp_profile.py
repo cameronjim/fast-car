@@ -172,6 +172,11 @@ class ProfileStats:
         self.valid: list[int] = []
         self.track_models: Counter = Counter()
         self.planner_models: Counter = Counter()
+        # Driving ticks before the planner has received any track: the planner may leave STARTING
+        # on freespace before perception's first frame, so its status carries no perception id
+        # yet. Counted apart; an empty id after a real one still lands in planner_models.
+        self.planner_ticks_before_track = 0
+        self._planner_had_track = False
         self.perception_status: dict = {}
         self.perception_status_count = 0
         self._driving = False
@@ -185,6 +190,11 @@ class ProfileStats:
             self.solve_ms.append(solve_time_s * 1000.0)
         if samples > 0:
             self.samples.append(int(samples))
+        if perc_id:
+            self._planner_had_track = True
+        elif not self._planner_had_track:
+            self.planner_ticks_before_track += 1
+            return
         self.planner_models[(dyn_id, perc_id)] += 1
 
     def on_track(self, valid_count: int, model_id: str) -> None:
@@ -239,6 +249,7 @@ class ProfileStats:
             },
             "track_model_ids": dict(self.track_models),
             "planner_model_ids": {f"{a}|{b}": c for (a, b), c in self.planner_models.items()},
+            "planner_ticks_before_track": self.planner_ticks_before_track,
             "perception_status": self.perception_status,
             "perception_status_count": self.perception_status_count,
         }

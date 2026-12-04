@@ -171,3 +171,14 @@ def test_node_log_summary(tmp_path):
     assert len(out["mppi_planner_node"]["first_errors"]) == 1
     assert out["bridge_node"]["traceback"] == 1
     assert "absent" not in out
+
+
+def test_planner_ids_before_the_first_track_are_counted_apart():
+    s = pp.ProfileStats()
+    s.on_planner(1, 0.003, 512, "d", "")  # driving on freespace, no track yet
+    s.on_planner(1, 0.003, 512, "d", "")
+    s.on_planner(1, 0.003, 512, "d", "p")
+    s.on_planner(1, 0.003, 512, "d", "")  # an id lost after a real one is still reported
+    out = s.summary()
+    assert out["planner_ticks_before_track"] == 2
+    assert out["planner_model_ids"] == {"d|p": 1, "d|": 1}

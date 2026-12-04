@@ -87,3 +87,10 @@ uint8 confidence_binding
 # DRIVING with a plan under the speed floor while the wheel speed is still above it: the speed
 # command ramps down at stop_ramp_mps2 instead of BLOCKED (state stays DRIVING).
 bool slowing
+# PLAN_PNP2 P6 memory proposals: samples this solve seeded from the stored lap's commands (0 off
+# or without commands), and whether the lowest cost sample was one of them.
+uint8 memory_samples
+bool best_is_memory
+# PLAN_PNP2 P9: the learned first-lap terminal value was costed this solve (w_learned_terminal
+# above 0, a terminal bundle loaded, the track in use and no lap profile active).
+bool learned_terminal

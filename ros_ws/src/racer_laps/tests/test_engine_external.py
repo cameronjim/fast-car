@@ -439,7 +439,10 @@ def test_lap_messages_are_unchanged() -> None:
         name: hashlib.md5((msgs / name).read_bytes()).hexdigest()
         for name in ("LapEvent.msg", "LapGuidance.msg")
     }
-    assert got == {
-        "LapEvent.msg": "ba79fcf3b4720849edd8c16b9c300c7c",
-        "LapGuidance.msg": "2a8c858114a72d0636359455f619de64",  # P6 appended v_lap_mps
-    }
+    assert (
+        got
+        == {
+            "LapEvent.msg": "ba79fcf3b4720849edd8c16b9c300c7c",
+            "LapGuidance.msg": "d6d710803595baeab0361799c1552774",  # P6 appended v_lap_mps, then u_speed/u_steering
+        }
+    )

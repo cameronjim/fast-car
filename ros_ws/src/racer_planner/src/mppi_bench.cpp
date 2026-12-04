@@ -165,6 +165,9 @@ bool apply_mppi_param(const std::string& kv, MppiParams* mp, std::string* why) {
   } else if (k == "gate_barrier_steps") {
     if (!num || d != std::floor(d) || d < 0) return bad();
     mp->gate_barrier_steps = static_cast<int>(d);
+  } else if (k == "memory_samples") {
+    if (!num || d != std::floor(d) || d < 0 || d > kMaxMemorySamples) return bad();
+    mp->memory_samples = static_cast<int>(d);
   } else if (k == "gate_barrier_predicted") {
     if (!parse_bool(v, &mp->gate_barrier_predicted)) return bad();
   } else if (k == "lap_reward_mode") {

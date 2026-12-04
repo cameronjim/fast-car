@@ -275,6 +275,9 @@ class LapMemoryNode(Node):
         value_end_speed = bool(
             self.declare_parameter("value_end_speed", _DEFAULTS.value_end_speed).value
         )
+        memory_proposals = bool(
+            self.declare_parameter("memory_proposals", _DEFAULTS.memory_proposals).value
+        )
         # PLAN_PNP2 P4 (K7): the margin-driven bound and its tuning.
         bound_mode = declare_str(
             "bound_mode",
@@ -674,6 +677,7 @@ class LapMemoryNode(Node):
             margin_a_lat_mps2=float(margin_alat),
             value_laps=int(value_laps),
             value_end_speed=value_end_speed,
+            memory_proposals=memory_proposals,
             gate=gate if lap_source == "start_scan" or external else None,
             external=(
                 ExternalConfig(
@@ -1036,6 +1040,8 @@ class LapMemoryNode(Node):
         msg.v_ref_mps = [float(v) for v in g.v_ref_mps]
         msg.cost_to_go_s = [float(v) for v in g.cost_to_go_s]
         msg.v_lap_mps = [float(v) for v in g.v_lap_mps]
+        msg.u_speed_mps = [float(v) for v in g.u_speed_mps]
+        msg.u_steering_rad = [float(v) for v in g.u_steering_rad]
         assert self._guidance_pub is not None
         self._guidance_pub.publish(msg)
 

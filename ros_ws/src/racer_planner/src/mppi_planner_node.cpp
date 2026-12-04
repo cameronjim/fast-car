@@ -72,6 +72,7 @@
 #include "racer_planner/gate_predictor.hpp"
 #include "racer_planner/lap_profile.hpp"
 #include "racer_planner/planner.hpp"
+#include "racer_planner/terminal_value.hpp"
 
 namespace racer_planner {
 
@@ -152,6 +153,10 @@ class MppiPlannerNode : public rclcpp::Node {
     const std::string bundle_dir = declare_string(
         "dynamics_bundle", "",
         "Directory of the dynamics model bundle (manifest.yaml plus payload). Required.");
+    const std::string terminal_dir = declare_string(
+        "terminal_bundle", "",
+        "Directory of the PLAN_PNP2 P9 learned terminal value bundle (manifest.yaml plus "
+        "payload). Required when w_learned_terminal is above 0; refused on any mismatch.");
     PlannerConfig cfg;
     LogicParams& lg = cfg.logic;
     lg.v_max_mps = declare_double(
@@ -399,6 +404,14 @@ class MppiPlannerNode : public rclcpp::Node {
           "w_lap_end_speed", mp.w_lap_end_speed, 0.0, 100.0,
           "PLAN_PNP2 P6 (K8): seconds per m/s a rollout pays for ending faster than the fastest "
           "stored lap there (LapGuidance v_lap_mps); 0 off.");
+      mp.memory_samples = static_cast<int>(declare_int(
+          "memory_samples", mp.memory_samples, 0, kMaxMemorySamples,
+          "PLAN_PNP2 P6 memory proposals: noise samples replaced by the stored lap's commands "
+          "(LapGuidance u_speed_mps, u_steering_rad) at speed scales 1.0, 0.9, 1.1; 0 off."));
+      mp.w_learned_terminal = declare_double(
+          "w_learned_terminal", mp.w_learned_terminal, 0.0, 10.0,
+          "PLAN_PNP2 P9: weight of the learned first-lap terminal value (0 off). Costed only "
+          "while no lap profile is active; needs terminal_bundle.");
       mp.w_gate_barrier = declare_double(
           "w_gate_barrier", mp.w_gate_barrier, 0.0, 1e4,
           "Cost of every step of the first 0.3 s of a plan whose predicted time to collision is "
@@ -574,6 +587,23 @@ class MppiPlannerNode : public rclcpp::Node {
                 fast_mlp ? "fast" : "exact", float32_mlp ? " float32" : "");
     for (const auto& p : loaded.bundle->payload) {
       RCLCPP_INFO(get_logger(), "  payload %s sha256 %s", p.file.c_str(), p.sha256.c_str());
+    }
+    if (cfg.mppi.w_learned_terminal > 0.0 && terminal_dir.empty()) {
+      const std::string m =
+          "TerminalBundleMissing: w_learned_terminal is above 0 and terminal_bundle is empty";
+      RCLCPP_FATAL(get_logger(), "%s", m.c_str());
+      throw std::runtime_error(m);
+    }
+    if (!terminal_dir.empty()) {
+      TerminalLoadResult term = load_terminal_value(terminal_dir);
+      if (!term.ok) {
+        const std::string m = "TerminalBundleRefused: " + term.error + " (" + terminal_dir + ")";
+        RCLCPP_FATAL(get_logger(), "%s", m.c_str());
+        throw std::runtime_error(m);
+      }
+      terminal_ = std::make_unique<TerminalValueModel>(std::move(term.model));
+      RCLCPP_INFO(get_logger(), "terminal value %s loaded from %s (w_learned_terminal %.2f)",
+                  terminal_->model_id.c_str(), terminal_dir.c_str(), cfg.mppi.w_learned_terminal);
     }
     guidance_timeout_s_ = lg.guidance_timeout_s;
     planner_ = std::make_unique<Planner>(cfg, loaded.bundle->params, geometry_);
@@ -804,10 +834,14 @@ class MppiPlannerNode : public rclcpp::Node {
     const double judge_s =
         lap_profile_judge_time(profile_stamp_s, now_s, sim_guidance_clock_skew_s_);
     if (judge_s != now_s) guidance_skew_bridged_.fetch_add(1, std::memory_order_relaxed);
-    const LapProfileStatus st = make_lap_profile(
+    LapProfileStatus st = make_lap_profile(
         msg->s_m.data(), msg->v_ref_mps.data(), msg->cost_to_go_s.data(), msg->v_lap_mps.data(),
         msg->s_m.size(), msg->v_ref_mps.size(), msg->cost_to_go_s.size(), msg->v_lap_mps.size(),
         profile_stamp_s, judge_s, &lap_profile_);
+    if (st == LapProfileStatus::kOk) {
+      st = attach_lap_commands(msg->u_speed_mps.data(), msg->u_steering_rad.data(),
+                               msg->u_speed_mps.size(), msg->u_steering_rad.size(), &lap_profile_);
+    }
     guidance_profile_bad_ = st == LapProfileStatus::kBad;
     if (st == LapProfileStatus::kBad) {
       ++guidance_profile_bad_count_;
@@ -895,6 +929,7 @@ class MppiPlannerNode : public rclcpp::Node {
         lap_profile_.active && in.now_s - lap_profile_.stamp_s > guidance_timeout_s_;
     in.guidance_profile_bad = guidance_profile_bad_ || profile_stale;
     in.lap = lap_profile_.active && !profile_stale ? &lap_profile_ : nullptr;
+    in.terminal = terminal_.get();
 
     const SolveReport rep = planner_->solve(in);
     if (rep.bunched) return;
@@ -1112,9 +1147,12 @@ class MppiPlannerNode : public rclcpp::Node {
     m.best_still_cost = static_cast<float>(out.best_still_cost);
     m.clean_move_samples = static_cast<uint16_t>(std::clamp(out.clean_move, 0, 65535));
     m.clean_still_samples = static_cast<uint16_t>(std::clamp(out.clean_still, 0, 65535));
+    m.memory_samples = static_cast<uint8_t>(std::clamp(out.memory_samples, 0, 255));
+    m.best_is_memory = out.best_is_memory;
     m.speed_floor_mps = static_cast<float>(out.speed_floor_mps);
     m.confidence_binding = static_cast<uint8_t>(out.confidence_binding);
     m.slowing = out.slowing;
+    m.learned_terminal = out.learned_terminal;
     timing_pub_->publish(m);
     if (published) {
       echo_[static_cast<std::size_t>(echo_head_)] = EchoEntry{cycle_, speed, steering};
@@ -1184,6 +1222,7 @@ class MppiPlannerNode : public rclcpp::Node {
   double laser_yaw_rad_ = 0.0;
   double tick_s_ = 0.02;
   std::string model_id_;
+  std::unique_ptr<TerminalValueModel> terminal_;  // PLAN_PNP2 P9, null without terminal_bundle
   std::unique_ptr<Planner> planner_;
 
   rclcpp::CallbackGroup::SharedPtr scan_group_;

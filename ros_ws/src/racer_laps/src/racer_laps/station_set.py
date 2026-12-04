@@ -89,6 +89,10 @@ class StationLap:
     cap_mps: float
     v_mps: FloatArray  # wheel speed at the grid stations
     ctg_s: FloatArray  # time to finish at the grid stations (grid_n + 1 values, last is 0)
+    #: PLAN_PNP2 P6 memory proposals: the planner's commands (/drive_raw) at the grid
+    #: stations, or None when the lap was stored without them.
+    u_speed_mps: FloatArray | None = None
+    u_steering_rad: FloatArray | None = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +232,42 @@ def resample_station_lap_reason(
     return (v_at, np.maximum.accumulate(ctg[::-1])[::-1]), REASON_STORED
 
 
+def resample_station_commands(
+    station_m: FloatArray,
+    length_m: float,
+    l_ref_m: float,
+    n_grid: int,
+    cmd_speed_mps: FloatArray,
+    cmd_steering_rad: FloatArray,
+) -> tuple[FloatArray, FloatArray] | None:
+    """(speed command, steering command) of one lap at the n_grid stations, or None when fewer
+    than two samples carry a finite command. Stations are normalised to `l_ref_m` as in
+    `resample_station_lap`; the profile is periodic (the lap end wraps to its start)."""
+    if (
+        station_m.shape[0] < 2
+        or station_m.shape != cmd_speed_mps.shape
+        or station_m.shape != cmd_steering_rad.shape
+        or length_m <= 0.0
+        or l_ref_m <= 0.0
+        or n_grid < 2
+    ):
+        return None
+    ok = np.isfinite(station_m) & np.isfinite(cmd_speed_mps) & np.isfinite(cmd_steering_rad)
+    if int(ok.sum()) < 2:
+        return None
+    s = np.clip(station_m[ok] * (l_ref_m / length_m), 0.0, l_ref_m)
+    order = np.argsort(s, kind="stable")
+    s, us, ud = s[order], cmd_speed_mps[ok][order], cmd_steering_rad[ok][order]
+    keep = np.concatenate([[True], np.diff(s) > 1e-9])
+    s, us, ud = s[keep], us[keep], ud[keep]
+    if s.shape[0] < 2:
+        return None
+    grid = np.arange(n_grid) * (l_ref_m / n_grid)
+    us_at = np.interp(grid, s, us, period=l_ref_m)
+    ud_at = np.interp(grid, s, ud, period=l_ref_m)
+    return np.maximum(us_at, 0.0), ud_at
+
+
 class StationSet:
     def __init__(
         self,
@@ -240,6 +280,7 @@ class StationSet:
         value_profile_mode: str = "update",
         zone_floor_mode: str = "floor_wins",
         bound_mode: str = "achieved",
+        value_laps: int = 0,
     ) -> None:
         if spacing_m <= 0.0 or min_filter_half_m < 0.0 or caution_before_m <= 0.0:
             raise ValueError("station set spacing and zone lengths must be positive")
@@ -255,6 +296,11 @@ class StationSet:
             )
         if bound_mode not in BOUND_MODES:
             raise ValueError(f"bound_mode must be one of {BOUND_MODES}, got {bound_mode!r}")
+        if value_laps < 0:
+            raise ValueError("value_laps must not be negative")
+        #: PLAN_PNP2 P6 (K8): in `update` mode Q comes from the newest `value_laps` stored laps
+        #: (0: every stored lap, as registered), so the value follows the car lap by lap.
+        self.value_laps = int(value_laps)
         #: PLAN_PNP2 P4: `achieved` (D v1 as registered) or `margin` (K7, `update_margin_bound`).
         self.bound_mode = bound_mode
         #: K7 per-station bound (empty until the first stored lap) and the lap through which each
@@ -291,6 +337,13 @@ class StationSet:
         self._v_safe: FloatArray = np.zeros(0)
         self._q: FloatArray = np.zeros(0)  # n + 1 values
         self._t_best = math.nan
+        #: PLAN_PNP2 P6: per station, the fastest any lap behind Q drove there (n values), and
+        #: the indices of those laps.
+        self._v_lap: FloatArray = np.zeros(0)
+        self._value_lap_indices: list[int] = []
+        #: PLAN_PNP2 P6 memory proposals: the fastest of the value laps stored with commands (its
+        #: lap index, -1 when none).
+        self._memory_lap = -1
 
     # -- laps ------------------------------------------------------------------------------
 
@@ -333,9 +386,12 @@ class StationSet:
         length_m: float,
         cap_mps: float,
         launch: bool = False,
+        cmd_speed_mps: FloatArray | None = None,
+        cmd_steering_rad: FloatArray | None = None,
     ) -> bool:
         """Store a CLEAN lap (the caller decides that). False if it has too little motion;
-        `last_add_reason` says why either way. `launch`: the lap began with the car's launch."""
+        `last_add_reason` says why either way. `launch`: the lap began with the car's launch.
+        `cmd_speed_mps`, `cmd_steering_rad`: the commands at the samples (for memory proposals)."""
         if not math.isfinite(self._l_ref):
             self.last_add_reason = REASON_NO_REFERENCE
             return False
@@ -349,7 +405,23 @@ class StationSet:
         if res is None:
             return False
         v, ctg = res
-        self._laps.append(StationLap(lap_index, lap_time_s, length_m, cap_mps, v, ctg))
+        u = None
+        if cmd_speed_mps is not None and cmd_steering_rad is not None:
+            u = resample_station_commands(
+                station_m, length_m, self._l_ref, self._n, cmd_speed_mps, cmd_steering_rad
+            )
+        self._laps.append(
+            StationLap(
+                lap_index,
+                lap_time_s,
+                length_m,
+                cap_mps,
+                v,
+                ctg,
+                None if u is None else u[0],
+                None if u is None else u[1],
+            )
+        )
         self._rebuild()
         return True
 
@@ -364,6 +436,9 @@ class StationSet:
         else:
             self._v_safe = np.zeros(0)
             self._q = np.zeros(0)
+            self._v_lap = np.zeros(0)
+            self._value_lap_indices = []
+            self._memory_lap = -1
             self._t_best = math.nan
         return True
 
@@ -387,8 +462,14 @@ class StationSet:
             v_ext = np.concatenate([lap.v_mps, lap.v_mps[:1]])
             v = np.interp(u_new[:n_new], u_old, v_ext)
             ctg = np.interp(u_new, u_old, lap.ctg_s)
+            us = ud = None
+            if lap.u_speed_mps is not None and lap.u_steering_rad is not None:
+                us = np.interp(u_new[:n_new], u_old, np.append(lap.u_speed_mps, lap.u_speed_mps[0]))
+                ud = np.interp(
+                    u_new[:n_new], u_old, np.append(lap.u_steering_rad, lap.u_steering_rad[0])
+                )
             laps.append(
-                StationLap(lap.lap_index, lap.lap_time_s, lap.length_m, lap.cap_mps, v, ctg)
+                StationLap(lap.lap_index, lap.lap_time_s, lap.length_m, lap.cap_mps, v, ctg, us, ud)
             )
         self._laps = laps
         self._zones = [
@@ -411,11 +492,17 @@ class StationSet:
         self._v_safe = v.max(axis=0)
         if self.value_profile_mode == "freeze_after_first_clean_lap":
             # the value profile of the first stored lap, kept while later laps are stored
-            self._q = self._laps[0].ctg_s.copy()
-            self._t_best = float(self._laps[0].lap_time_s)
+            value = self._laps[:1]
+        elif self.value_laps > 0:
+            value = self._laps[-self.value_laps :]
         else:
-            self._q = np.stack([lap.ctg_s for lap in self._laps]).min(axis=0)
-            self._t_best = float(min(lap.lap_time_s for lap in self._laps))
+            value = self._laps
+        self._q = np.stack([lap.ctg_s for lap in value]).min(axis=0)
+        self._t_best = float(min(lap.lap_time_s for lap in value))
+        self._v_lap = np.stack([lap.v_mps for lap in value]).max(axis=0)
+        self._value_lap_indices = [lap.lap_index for lap in value]
+        with_u = [lap for lap in value if lap.u_speed_mps is not None]
+        self._memory_lap = min(with_u, key=lambda lap: lap.lap_time_s).lap_index if with_u else -1
         # Q(0) = T_best by construction; make the lap end exactly Q(0) - T_best.
         self._q[-1] = self._q[0] - self._t_best
 
@@ -674,6 +761,9 @@ class StationSet:
         self._v_safe = np.zeros(0)
         self._q = np.zeros(0)
         self._t_best = math.nan
+        self._v_lap = np.zeros(0)
+        self._value_lap_indices = []
+        self._memory_lap = -1
 
     def cost_to_go(self, s_m: FloatArray | float) -> FloatArray:
         """Q, unwrapped past the lap end. NaN when no lap is stored."""
@@ -684,6 +774,45 @@ class StationSet:
         s_mod = s - k * self._l_ref
         h = self._l_ref / self._n
         return np.interp(s_mod, np.arange(self._n + 1) * h, self._q) - k * self._t_best
+
+    @property
+    def value_lap_indices(self) -> list[int]:
+        """PLAN_PNP2 P6: the stored laps Q and `v_lap_at` come from (empty before any)."""
+        return list(self._value_lap_indices)
+
+    def v_lap_at(self, s_m: FloatArray | float) -> FloatArray:
+        """PLAN_PNP2 P6 (K8): the fastest any lap behind Q drove at each station (periodic in the
+        lap, linear between grid stations). The planner charges a rollout that ends faster than
+        this: Q(s, v) knows nothing of a state no stored lap reached. NaN when no lap is
+        stored."""
+        s = np.atleast_1d(np.asarray(s_m, dtype=np.float64))
+        if self._n == 0 or self.n_laps == 0 or self._v_lap.size != self._n:
+            return np.full(s.shape, math.nan)
+        h = self._l_ref / self._n
+        s_mod = np.mod(s, self._l_ref)
+        grid = np.arange(self._n + 1) * h
+        return np.interp(s_mod, grid, np.concatenate([self._v_lap, self._v_lap[:1]]))
+
+    @property
+    def memory_lap_index(self) -> int:
+        """PLAN_PNP2 P6 memory proposals: the lap `commands_at` replays (-1 when none)."""
+        return self._memory_lap
+
+    def commands_at(self, s_m: FloatArray | float) -> tuple[FloatArray, FloatArray]:
+        """PLAN_PNP2 P6 memory proposals: (speed command, steering command) the memory lap gave at
+        each station (periodic, linear between grid stations). Empty arrays when no value lap was
+        stored with its commands."""
+        s = np.atleast_1d(np.asarray(s_m, dtype=np.float64))
+        lap = next((x for x in self._laps if x.lap_index == self._memory_lap), None)
+        if lap is None or lap.u_speed_mps is None or lap.u_steering_rad is None:
+            return np.zeros(0), np.zeros(0)
+        if lap.u_speed_mps.size != self._n:
+            return np.zeros(0), np.zeros(0)
+        grid = np.arange(self._n + 1) * (self._l_ref / self._n)
+        s_mod = np.mod(s, self._l_ref)
+        us = np.interp(s_mod, grid, np.append(lap.u_speed_mps, lap.u_speed_mps[0]))
+        ud = np.interp(s_mod, grid, np.append(lap.u_steering_rad, lap.u_steering_rad[0]))
+        return us, ud
 
     def max_bound(self, lap_in_progress: int, explore_dv_mps: float) -> float:
         """Largest bound over the lap grid (NaN with no stored lap)."""
@@ -736,6 +865,8 @@ class StationSet:
             )
             data[f"lap{i}_v"] = lap.v_mps
             data[f"lap{i}_ctg"] = lap.ctg_s
+            if lap.u_speed_mps is not None and lap.u_steering_rad is not None:
+                data[f"lap{i}_u"] = np.stack([lap.u_speed_mps, lap.u_steering_rad])
         data["zones"] = np.array(
             [
                 [z.centre_m, z.length_m, z.speed_mps, z.created_lap, z.hold_laps]
@@ -768,6 +899,7 @@ class StationSet:
                 out.set_reference_length(float(z["l_ref_m"][0]))
             for i in range(int(z["n_laps"][0])):
                 meta = z[f"lap{i}_meta"]
+                u = z[f"lap{i}_u"] if f"lap{i}_u" in z.files else None
                 out._laps.append(
                     StationLap(
                         int(meta[0]),
@@ -776,6 +908,8 @@ class StationSet:
                         float(meta[3]),
                         z[f"lap{i}_v"],
                         z[f"lap{i}_ctg"],
+                        None if u is None else np.asarray(u[0], dtype=np.float64),
+                        None if u is None else np.asarray(u[1], dtype=np.float64),
                     )
                 )
             for row in z["zones"]:

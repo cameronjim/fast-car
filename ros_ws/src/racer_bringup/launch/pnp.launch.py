@@ -70,6 +70,10 @@ Prototype switch (owner decision 29, default off):
   golden rollouts at load. Combines with `dynamics_fast_mlp`. The next fallback when the solve
   time on the Jetson is over budget. No effect on a bundle without a learned block. With false the
   planner gets no extra parameter and runs bit for bit as before. `profile:=prototype` sets true.
+* `learned_confidence` (default false, PLAN_PNP2 P8): the planner takes the minimum of its track
+  confidence ramps and the perception bundle's learned confidence (`LocalTrack.confidence`, NaN
+  for a bundle without a confidence table, which leaves the ramps alone). With false the planner
+  gets no extra parameter.
 * `solve_threads` (default 1, PLAN_PNP2 P3): threads the planner splits each solve's rollouts
   across, the solving thread included. Any count gives the same plan bit for bit. With 1 the
   planner gets no extra parameter. The prototype stays at 1 until the stand table of
@@ -426,6 +430,13 @@ def fast_mlp_parameters(enabled: bool) -> dict:
 
 
 MLP_FLOAT32_PARAM = "dynamics_mlp_float32"
+LEARNED_CONFIDENCE_ARG = "learned_confidence"
+LEARNED_CONFIDENCE_PARAM = "use_learned_confidence"
+
+
+def learned_confidence_parameters(enabled: bool) -> dict:
+    """PLAN_PNP2 P8: the planner parameter of the learned confidence, none when off."""
+    return {LEARNED_CONFIDENCE_PARAM: True} if enabled else {}
 
 
 def mlp_float32_parameters(enabled: bool) -> dict:
@@ -622,6 +633,32 @@ K4_GATE_BARRIER_MARGIN = 1.0
 K4_GATE_BARRIER_STEPS = 6
 #: K6 (docs/notes/pnp-dv1-k4-dev-2026-11.md): K5 with the barrier on the first 4 plan steps (0.2 s).
 K6_GATE_BARRIER_STEPS = 4
+#: K8 (PLAN_PNP2 P6): Q from the newest 3 stored laps (Racing-LMPC-ROS2's lap count), and the end
+#: speed cost in seconds per m/s over the fastest of those laps (estimated).
+K8_VALUE_LAPS = 3
+K8_W_LAP_END_SPEED = 1.0
+#: K8M (PLAN_PNP2 P6, owner decision 4): memory samples seeded from the fastest value lap's
+#: commands (estimated: 3, at speed scales 1.0, 0.9 and 1.1).
+K8M_MEMORY_SAMPLES = 3
+_K8_LAP: dict = {
+    **_DV1_COMMON_LAP,
+    "value_profile_mode": "update",
+    "value_laps": K8_VALUE_LAPS,
+    "value_end_speed": True,
+    "bound_hold_after_doubtful": True,
+    "ttc_warning_zone_laps": K3S_TTC_ZONE_LAPS,
+    "bound_mode": "margin",
+}
+_K8_PLANNER: dict = {
+    "lap_station_mode": "track",
+    "lap_reward_mode": "replace",
+    "w_gate_barrier": K4_W_GATE_BARRIER,
+    "gate_barrier_margin": K4_GATE_BARRIER_MARGIN,
+    "gate_barrier_steps": K6_GATE_BARRIER_STEPS,
+    "gate_barrier_predicted": True,
+    "w_lap_end_speed": K8_W_LAP_END_SPEED,
+}
+
 DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
     "registered": ({}, {}),
     "K1": (
@@ -730,6 +767,18 @@ DV1_VARIANTS: dict[str, tuple[dict, dict]] = {
             "gate_barrier_steps": K6_GATE_BARRIER_STEPS,
             "gate_barrier_predicted": True,
         },
+    ),
+    # K8 (PLAN_PNP2 P6, development): K7 with the value updated every lap. Q(s, v) is the time to
+    # go of the newest 3 stored laps, and a rollout that ends faster than any of them drove at
+    # that station pays for it (a state outside the stored laps has no known time to go). K3's
+    # updating value drove into the TTC band; K8 keeps K6's barrier and K7's bound.
+    "K8": (_K8_LAP, _K8_PLANNER),
+    # K8M (PLAN_PNP2 P6, development): K8 with memory proposals. The lap node publishes the
+    # commands of the fastest value lap per station and the planner replaces 3 noise samples with
+    # them replayed from the car's station (speed x1.0, x0.9, x1.1, clipped to the cap and bound).
+    "K8M": (
+        {**_K8_LAP, "memory_proposals": True},
+        {**_K8_PLANNER, "memory_samples": K8M_MEMORY_SAMPLES},
     ),
 }
 
@@ -1128,6 +1177,8 @@ def _make_actions(context: LaunchContext) -> list:
     planner_params.update(fast_mlp_parameters(_bool(fast_mlp, FAST_MLP_PARAM)))
     mlp_float32 = LaunchConfiguration(MLP_FLOAT32_PARAM, default="false").perform(context).strip()
     planner_params.update(mlp_float32_parameters(_bool(mlp_float32, MLP_FLOAT32_PARAM)))
+    learned = LaunchConfiguration(LEARNED_CONFIDENCE_ARG, default="false").perform(context).strip()
+    planner_params.update(learned_confidence_parameters(_bool(learned, LEARNED_CONFIDENCE_ARG)))
     solve_threads = LaunchConfiguration(SOLVE_THREADS_PARAM, default="1").perform(context)
     planner_params.update(solve_threads_parameters(solve_threads))
     recovery = LaunchConfiguration(RECOVERY_PARAM, default="true").perform(context).strip()
@@ -1655,6 +1706,16 @@ def generate_launch_description() -> LaunchDescription:
                     "Threads the planner splits each solve's rollouts across, the solving thread "
                     "included (PLAN_PNP2 P3); the plan is the same bit for bit at any count. "
                     "1 (default): no extra parameter."
+                ),
+            ),
+            DeclareLaunchArgument(
+                LEARNED_CONFIDENCE_ARG,
+                default_value="false",
+                choices=["true", "false"],
+                description=(
+                    "PLAN_PNP2 P8: true, the planner's track confidence is the minimum of its "
+                    "ramps and the perception bundle's learned confidence (a bundle without a "
+                    "table leaves the ramps alone). false (default): no extra parameter."
                 ),
             ),
             DeclareLaunchArgument(

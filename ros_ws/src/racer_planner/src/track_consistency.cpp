@@ -45,6 +45,7 @@ void copy_track(LocalTrackData* dst, const LocalTrackData& src) {
   dst->valid_count = src.valid_count;
   dst->boundary_residual_m = src.boundary_residual_m;
   dst->intrusion_fraction = src.intrusion_fraction;
+  dst->learned_confidence = src.learned_confidence;
 }
 
 }  // namespace

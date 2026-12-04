@@ -296,6 +296,49 @@ TEST(TrackConfidenceRaw, ZeroWhenMissingInvalidOrNotFinite) {
   EXPECT_DOUBLE_EQ(track_confidence_raw(future, now, p), 1.0);
 }
 
+// PLAN_PNP2 P8: the learned confidence lowers the raw confidence, never raises it, only when on.
+TEST(TrackConfidenceRaw, LearnedIsTheMinimumWithTheRampsOnlyWhenSwitchedOn) {
+  LogicParams p;
+  const double now = 50.0;
+  TrackSummary t = good_summary(now);
+  t.learned_confidence = 0.4;
+  EXPECT_DOUBLE_EQ(track_confidence_raw(t, now, p), 1.0);  // off: ramps alone
+  p.use_learned_confidence = true;
+  EXPECT_DOUBLE_EQ(track_confidence_raw(t, now, p), 0.4);
+  t.intrusion_fraction = 0.12;  // the ramp at 0.25 is lower: it wins
+  EXPECT_NEAR(track_confidence_raw(t, now, p), 0.25, 1e-12);
+  t.intrusion_fraction = 0.0;
+  t.learned_confidence = std::numeric_limits<double>::quiet_NaN();  // no table: ramps alone
+  EXPECT_DOUBLE_EQ(track_confidence_raw(t, now, p), 1.0);
+  t.learned_confidence = 1.0;  // a learned 1 cannot raise a ramp
+  t.valid_count = 7;
+  EXPECT_NEAR(track_confidence_raw(t, now, p), 0.8, 1e-12);
+  t.valid_count = 0;  // the veto stays
+  t.learned_confidence = 0.9;
+  EXPECT_DOUBLE_EQ(track_confidence_raw(t, now, p), 0.0);
+}
+
+TEST(ConfidenceBinding, LearnedBindsOnlyWhenStrictlyBelowEveryRamp) {
+  LogicParams p;
+  p.use_learned_confidence = true;
+  const double now = 50.0;
+  TrackSummary t = good_summary(now);
+  auto bind = [&](const TrackSummary& s) {
+    const double raw = track_confidence_raw(s, now, p);
+    return confidence_binding(s, now, p, raw, raw);
+  };
+  t.learned_confidence = 0.4;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kLearned);
+  t.intrusion_fraction = 0.09;  // ramp 0.5, still above 0.4
+  EXPECT_EQ(bind(t), ConfidenceBinding::kLearned);
+  t.learned_confidence = 0.5;  // a tie goes to the ramp
+  EXPECT_EQ(bind(t), ConfidenceBinding::kIntrusion);
+  p.use_learned_confidence = false;
+  t.learned_confidence = 0.1;
+  EXPECT_EQ(bind(t), ConfidenceBinding::kIntrusion);
+  EXPECT_EQ(static_cast<int>(ConfidenceBinding::kLearned), 7);
+}
+
 TEST(TrackConfidence, FallsAtOnceAndRisesSlowly) {
   const double tick = 0.02;
   EXPECT_DOUBLE_EQ(track_confidence(0.0, 1.0, tick, 1.0), 0.0);  // falls at once

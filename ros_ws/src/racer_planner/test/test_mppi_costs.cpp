@@ -1906,6 +1906,155 @@ TEST(MppiK4, ValueGainScalesOnlyTheCostToGo) {
   EXPECT_EQ(n_gain.total, n_one.total);
 }
 
+// PLAN_PNP2 P6 (K8): the end speed cost over the fastest stored lap.
+TEST(MppiK8, EndSpeedCostIsLinearAboveVLapZeroBelowAndOnlyInTheTrustTerm) {
+  Env e;
+  MppiParams p = only_weights();
+  p.w_progress = 10.0;
+  p.w_trust = 400.0;
+  EXPECT_EQ(MppiParams{}.w_lap_end_speed, 0.0);
+  const auto seq = e.constant(0.8, 0.0);
+  SolveInput in = e.input(0.8, 0.0, 1.5);
+  auto profile = [](float v_lap, bool with) {
+    std::vector<float> s, v, q, vl;
+    for (int i = 0; i < 61; ++i) {
+      s.push_back(static_cast<float>(0.1 * i));
+      v.push_back(1.5f);
+      q.push_back(static_cast<float>(9.0 - 0.2 * i));
+      vl.push_back(v_lap);
+    }
+    LapProfile out;
+    EXPECT_EQ(make_lap_profile(s.data(), v.data(), q.data(), vl.data(), s.size(), v.size(),
+                               q.size(), with ? vl.size() : 0, 1.0, 1.0, &out),
+              LapProfileStatus::kOk);
+    return out;
+  };
+  auto cost = [&](double w, const LapProfile& prof) {
+    MppiParams pw = p;
+    pw.w_lap_end_speed = w;
+    in.lap = &prof;
+    CostBreakdown b;
+    e.solver(pw).evaluate_sequence(in, seq.data(), &b);
+    return b;
+  };
+  const LapProfile slow = profile(0.3f, true);  // the rollout ends well above 0.3 m/s
+  const CostBreakdown off = cost(0.0, slow);
+  const CostBreakdown one = cost(1.0, slow);
+  const CostBreakdown two = cost(2.0, slow);
+  EXPECT_GT(one.lap_trust, off.lap_trust);
+  EXPECT_NEAR(two.lap_trust - off.lap_trust, 2.0 * (one.lap_trust - off.lap_trust), 1e-9);
+  EXPECT_EQ(one.lap_terminal, off.lap_terminal);
+  EXPECT_NEAR(one.total - off.total, one.lap_trust - off.lap_trust, 1e-9);
+  // the cost per m/s is w_progress * v_cap * w: the end speed is above 0.3 by (extra / that)
+  const double over = (one.lap_trust - off.lap_trust) / (10.0 * 1.5 * 1.0);
+  EXPECT_GT(over, 0.2);
+  EXPECT_LT(over, 1.5);
+  // ending below v_lap, or no v_lap at all, costs nothing
+  const LapProfile fast = profile(3.0f, true);
+  EXPECT_EQ(cost(5.0, fast).total, cost(0.0, fast).total);
+  const LapProfile none = profile(0.3f, false);
+  EXPECT_EQ(cost(5.0, none).total, cost(0.0, none).total);
+  // lap_value_gain does not scale it
+  MppiParams pg = p;
+  pg.w_lap_end_speed = 1.0;
+  pg.lap_value_gain = 0.25;
+  in.lap = &slow;
+  CostBreakdown g;
+  e.solver(pg).evaluate_sequence(in, seq.data(), &g);
+  EXPECT_NEAR(g.lap_trust, one.lap_trust, 1e-12);
+}
+
+// PLAN_PNP2 P6 memory proposals: samples replayed from the stored lap's commands.
+namespace {
+LapProfile memory_profile(float u_speed, float u_steer, float bound, bool with_u) {
+  std::vector<float> s, v, q, us, ud;
+  for (int i = 0; i < 61; ++i) {
+    s.push_back(static_cast<float>(0.1 * i));
+    v.push_back(bound);
+    q.push_back(static_cast<float>(9.0 - 0.2 * i));
+    us.push_back(u_speed);
+    ud.push_back(u_steer);
+  }
+  LapProfile out;
+  EXPECT_EQ(
+      make_lap_profile(s.data(), v.data(), q.data(), s.size(), v.size(), q.size(), 1.0, 1.0, &out),
+      LapProfileStatus::kOk);
+  if (with_u) {
+    EXPECT_EQ(attach_lap_commands(us.data(), ud.data(), us.size(), ud.size(), &out),
+              LapProfileStatus::kOk);
+  }
+  return out;
+}
+}  // namespace
+
+TEST(MppiMemory, SamplesReplayTheStoredLapsSpeedsAtTheThreeScales) {
+  Env e;
+  MppiParams p;
+  p.memory_samples = 3;
+  EXPECT_EQ(MppiParams{}.memory_samples, 0);
+  SolveInput in = e.input(0.8, 0.0, 1.5);
+  const LapProfile prof = memory_profile(0.9f, 0.05f, 1.4f, true);
+  in.lap = &prof;
+  MppiSolver s = e.solver(p);
+  const SolveOutput out = s.solve(in);
+  EXPECT_EQ(out.memory_samples, 3);
+  const double scale[3] = {1.0, 0.9, 1.1};
+  for (int m = 0; m < 3; ++m) {
+    const Control* vk = s.sample(kStructuredSamples + m);
+    for (int t = 0; t < s.horizon(); ++t) {
+      EXPECT_NEAR(vk[t].speed_cmd, scale[m] * 0.9, 0.05) << m << " " << t;
+      EXPECT_NEAR(vk[t].steering_cmd, 0.05, 1e-6) << m << " " << t;
+    }
+  }
+}
+
+TEST(MppiMemory, SpeedsAreClippedToTheBoundAndTheCap) {
+  Env e;
+  MppiParams p;
+  p.memory_samples = 3;
+  SolveInput in = e.input(0.8, 0.0, 1.0);
+  const LapProfile bounded = memory_profile(1.2f, 0.0f, 0.95f, true);
+  in.lap = &bounded;
+  MppiSolver s = e.solver(p);
+  s.solve(in);
+  for (int m = 0; m < 3; ++m) {
+    const Control* vk = s.sample(kStructuredSamples + m);
+    for (int t = 0; t < s.horizon(); ++t) EXPECT_LE(vk[t].speed_cmd, 0.95 + 1e-9);
+  }
+  const LapProfile capped = memory_profile(1.2f, 0.0f, 3.0f, true);
+  in.lap = &capped;
+  in.v_cap_mps = 0.7;
+  s.solve(in);
+  for (int t = 0; t < s.horizon(); ++t) {
+    EXPECT_LE(s.sample(kStructuredSamples + 2)[t].speed_cmd, 0.7 + 1e-9);
+  }
+}
+
+TEST(MppiMemory, OffOrWithoutCommandsTheSolveIsBitIdentical) {
+  Env e;
+  MppiParams off;
+  MppiParams on;
+  on.memory_samples = 3;
+  SolveInput in = e.input(0.8, 0.0, 1.5);
+  const LapProfile no_u = memory_profile(0.9f, 0.05f, 1.4f, false);
+  in.lap = &no_u;
+  MppiSolver a = e.solver(off);
+  MppiSolver b = e.solver(on);
+  for (int tick = 0; tick < 5; ++tick) {
+    const SolveOutput oa = a.solve(in);
+    const SolveOutput ob = b.solve(in);
+    EXPECT_EQ(ob.memory_samples, 0);
+    EXPECT_FALSE(ob.best_is_memory);
+    EXPECT_EQ(oa.cmd.speed_cmd, ob.cmd.speed_cmd);
+    EXPECT_EQ(oa.cmd.steering_cmd, ob.cmd.steering_cmd);
+    EXPECT_EQ(oa.best_cost, ob.best_cost);
+  }
+  // with commands but memory_samples 0: no memory samples either
+  const LapProfile with_u = memory_profile(0.9f, 0.05f, 1.4f, true);
+  in.lap = &with_u;
+  EXPECT_EQ(e.solver(off).solve(in).memory_samples, 0);
+}
+
 TEST(MppiK4, BarrierCountsTheStepsInsideItsBandAndNothingOutside) {
   GateEnv e(1.0);
   MppiParams p = only_weights();

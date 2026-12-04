@@ -74,6 +74,7 @@ float32 speed_floor_mps
 # What holds the track confidence under 1: NONE at confidence 1; NO_TRACK when no usable track
 # (missing, failed contract, not finite, not projected); otherwise the lowest of the four ramps
 # (ties in this order), or RISE when the raw confidence is higher and the rise limit holds it.
+# LEARNED (PLAN_PNP2 P8): the learned confidence, strictly below every ramp.
 uint8 CONFIDENCE_BINDING_NONE=0
 uint8 CONFIDENCE_BINDING_NO_TRACK=1
 uint8 CONFIDENCE_BINDING_INTRUSION=2
@@ -81,10 +82,15 @@ uint8 CONFIDENCE_BINDING_RESIDUAL=3
 uint8 CONFIDENCE_BINDING_VALID_COUNT=4
 uint8 CONFIDENCE_BINDING_AGE=5
 uint8 CONFIDENCE_BINDING_RISE=6
+uint8 CONFIDENCE_BINDING_LEARNED=7
 uint8 confidence_binding
 # DRIVING with a plan under the speed floor while the wheel speed is still above it: the speed
 # command ramps down at stop_ramp_mps2 instead of BLOCKED (state stays DRIVING).
 bool slowing
+# PLAN_PNP2 P6 memory proposals: samples this solve seeded from the stored lap's commands (0 off
+# or without commands), and whether the lowest cost sample was one of them.
+uint8 memory_samples
+bool best_is_memory
 # PLAN_PNP2 P9: the learned first-lap terminal value was costed this solve (w_learned_terminal
 # above 0, a terminal bundle loaded, the track in use and no lap profile active).
 bool learned_terminal

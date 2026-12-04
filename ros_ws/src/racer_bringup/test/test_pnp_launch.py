@@ -126,6 +126,7 @@ def test_argument_defaults() -> None:
         "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",
         "dynamics_mlp_float32": "false",
+        "learned_confidence": "false",
         "driving_reference": "false",
         "lap_gate_ratio": "0.85",
         "monitor": "true",
@@ -153,6 +154,8 @@ def test_argument_defaults() -> None:
         "K5",
         "K6",
         "K7",
+        "K8",
+        "K8M",
     ]
     assert declared["lap_source"].choices == ["start_scan", "map_pose", "camera", "truth"]
 
@@ -370,6 +373,26 @@ def test_dynamics_fast_mlp_bad_value_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     with pytest.raises(RuntimeError):
         m._make_actions(_context(dynamics_fast_mlp="yes"))
+
+
+def test_learned_confidence_is_off_by_default_and_true_sets_the_planner_parameter(
+    monkeypatch,
+) -> None:
+    # PLAN_PNP2 P8
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+
+    def planner_params(ctx):  # type: ignore[no-untyped-def]
+        planner = next(
+            a for a in m._make_actions(ctx) if getattr(a, "node_package", "") == "racer_planner"
+        )
+        return _flat_params(planner)
+
+    for ctx in (_context(), _context(learned_confidence="false")):
+        assert m.LEARNED_CONFIDENCE_PARAM not in planner_params(ctx)
+    assert planner_params(_context(learned_confidence="true"))[m.LEARNED_CONFIDENCE_PARAM] is True
+    with pytest.raises(RuntimeError):
+        m._make_actions(_context(learned_confidence="yes"))
 
 
 def test_dynamics_mlp_float32_is_off_by_default_and_adds_nothing(monkeypatch) -> None:
@@ -1247,7 +1270,9 @@ def test_lap_memory_parameters_still_accept_truth_for_the_sim_runner(tmp_path) -
         assert params["lap_mode"] == "v1" and params["lap_source"] == source
 
 
-@pytest.mark.parametrize("variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6", "K7"])
+@pytest.mark.parametrize(
+    "variant", ["registered", "K1", "K2", "K3", "K3s", "K4", "K5", "K6", "K7", "K8", "K8M"]
+)
 def test_lap_mode_v1_with_the_camera_launches_with_each_variant(
     monkeypatch, tmp_path, variant
 ) -> None:
@@ -1711,6 +1736,29 @@ def test_k7_is_k6_with_the_margin_bound_only() -> None:
     lap, planner = m.DV1_VARIANTS["K7"]
     assert planner == k6_planner
     assert lap == {**k6_lap, "bound_mode": "margin"}
+
+
+def test_k8m_is_k8_with_memory_proposals_only() -> None:
+    m = _module()
+    k8_lap, k8_planner = m.DV1_VARIANTS["K8"]
+    lap, planner = m.DV1_VARIANTS["K8M"]
+    assert lap == {**k8_lap, "memory_proposals": True}
+    assert planner == {**k8_planner, "memory_samples": m.K8M_MEMORY_SAMPLES}
+    assert m.K8M_MEMORY_SAMPLES == 3
+
+
+def test_k8_is_k7_with_the_value_updated_every_lap_only() -> None:
+    # PLAN_PNP2 P6
+    m = _module()
+    k7_lap, k7_planner = m.DV1_VARIANTS["K7"]
+    lap, planner = m.DV1_VARIANTS["K8"]
+    assert planner == {**k7_planner, "w_lap_end_speed": m.K8_W_LAP_END_SPEED}
+    assert lap == {
+        **k7_lap,
+        "value_profile_mode": "update",
+        "value_laps": 3,
+        "value_end_speed": True,
+    }
 
 
 def test_terminal_bundle_passes_the_bundle_and_weight_only_when_given() -> None:

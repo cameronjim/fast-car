@@ -54,7 +54,9 @@ double track_confidence_raw(const TrackSummary& t, double now_s, const LogicPara
                ramp_down(t.boundary_residual_m, p.conf_residual_full_m, p.conf_residual_zero_m)),
       std::min(ramp_up(static_cast<double>(t.valid_count), p.conf_valid_zero, p.conf_valid_full),
                ramp_down(std::max(age, 0.0), p.conf_age_full_s, p.conf_age_zero_s)));
-  return std::min(std::max(c, 0.0), 1.0);
+  const double learned =
+      p.use_learned_confidence && std::isfinite(t.learned_confidence) ? t.learned_confidence : 1.0;
+  return std::min(std::max(std::min(c, learned), 0.0), 1.0);
 }
 
 double track_confidence(double c_raw, double c_prev, double tick_s, double rise_per_s) {
@@ -205,6 +207,11 @@ ConfidenceBinding confidence_binding(const TrackSummary& t, double now_s, const 
   int arg = 0;
   for (int i = 1; i < 4; ++i) {
     if (r[i] < r[arg]) arg = i;
+  }
+  // PLAN_PNP2 P8: the learned confidence binds only when strictly below every ramp.
+  if (p.use_learned_confidence && std::isfinite(t.learned_confidence) &&
+      std::max(t.learned_confidence, 0.0) < r[arg]) {
+    return ConfidenceBinding::kLearned;
   }
   if (!(r[arg] < 1.0)) return ConfidenceBinding::kNoTrack;  // every ramp full: not projected
   static constexpr ConfidenceBinding kOf[4] = {

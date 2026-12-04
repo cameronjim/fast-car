@@ -171,6 +171,16 @@
           "properties": {
             "type": {"type": "string", "minLength": 1}
           }
+        },
+        "confidence": {
+          "description": "PLAN_PNP2 P8: the learned confidence table, a JSON payload file read by racer_track_perception.confidence.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "version"],
+          "properties": {
+            "file": {"type": "string", "minLength": 1},
+            "version": {"const": 1}
+          }
         }
       }
     },

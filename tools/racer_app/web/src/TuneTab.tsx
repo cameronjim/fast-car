@@ -326,6 +326,8 @@ export function TuneTab() {
                   {n.dv1_variant === "K5" && <div class="sub">K5 is K4 with the gate barrier judged from the predicted pose of each plan step, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K6" && <div class="sub">K6 is K5 with the gate barrier on the first 4 plan steps; 0 TTC warnings in sim on the prototype stack where K3s warns, about as fast late in a run, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {n.dv1_variant === "K7" && <div class="sub">K7 is K6 with the margin-driven bound (PLAN_PNP2 P4): each station's bound rises while its clearance and lateral margins are healthy and steps down locally on a caution, so it cannot lock where the planner is the limit. Development, unregistered: start with the speed cap, owner on the kill switch.</div>}
+                  {n.dv1_variant === "K8" && <div class="sub">K8 is K7 with the value updated every lap (PLAN_PNP2 P6): the planner's time to go comes from the newest 3 stored laps, and a plan that ends faster than any of them drove there pays for it. Development, unregistered: start with the speed cap, owner on the kill switch.</div>}
+                  {n.dv1_variant === "K8M" && <div class="sub">K8M is K8 with memory proposals (PLAN_PNP2 P6, owner decision 4): the planner also tries 3 plans that replay the fastest stored lap's commands from where the car is, at 100, 90 and 110 percent speed, clipped to the cap and the bound. Development, unregistered: start with the speed cap, owner on the kill switch.</div>}
                   {pErr.dv1_variant && <div class="why">{pErr.dv1_variant}</div>}
                 </>
               )}

@@ -133,6 +133,7 @@ class TrackPerceptionNode(Node):
         net = None
         refine_net = False
         fuse_cfg = None
+        confidence_table = None
         model_id = core.GEOMETRIC_MODEL_ID
         payload_sha: str | None = None
         if backend == core.BACKEND_NET:
@@ -147,6 +148,7 @@ class TrackPerceptionNode(Node):
             model_id = bundle.model_id
             refine_net = bundle.refine  # the bundle decides; no launch argument selects it
             fuse_cfg = bundle.fuse_config
+            confidence_table = bundle.confidence_table
             payload_sha = bundle.weights_sha256
 
         self._perceiver = core.TrackPerceiver(
@@ -160,6 +162,7 @@ class TrackPerceptionNode(Node):
             model_id=model_id,
             refine_net=refine_net,
             fuse_cfg=fuse_cfg,
+            confidence_table=confidence_table,
         )
         self._backend_code = 0 if backend == core.BACKEND_NET else 1
         self._stats = PerceptionStats(backend, model_id, payload_sha)
@@ -229,6 +232,7 @@ class TrackPerceptionNode(Node):
         msg.valid_count = int(track.valid_count)
         msg.boundary_residual_m = float(track.boundary_residual_m)
         msg.intrusion_fraction = float(track.intrusion_fraction)
+        msg.confidence = float(track.confidence)
         return msg
 
     def _on_status_timer(self) -> None:

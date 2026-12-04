@@ -279,3 +279,113 @@ TEST(LapProfileLookup, AnInactiveProfileConstrainsNothing) {
   EXPECT_TRUE(std::isinf(p.v_bound_at(1.0)));
   EXPECT_EQ(p.q_at(1.0), 0.0);
 }
+
+// PLAN_PNP2 P6: the optional v_lap array (LapGuidance v_lap_mps).
+namespace {
+LapProfileStatus make_with(const Msg& m, const std::vector<float>& vl, LapProfile* out) {
+  return make_lap_profile(m.s.data(), m.v.data(), m.q.data(), vl.data(), m.s.size(), m.v.size(),
+                          m.q.size(), vl.size(), m.stamp, m.now, out);
+}
+}  // namespace
+
+TEST(LapProfileVLap, AbsentIsTheProfileBeforeItAndLooksUpAsInfinity) {
+  Msg m;
+  LapProfile p;
+  ASSERT_EQ(make_with(m, {}, &p), LapProfileStatus::kOk);
+  EXPECT_FALSE(p.has_v_lap);
+  EXPECT_TRUE(std::isinf(p.v_lap_at(2.0)));
+  LapProfile old;
+  ASSERT_EQ(m.make(&old), LapProfileStatus::kOk);
+  EXPECT_FALSE(old.has_v_lap);
+}
+
+TEST(LapProfileVLap, PresentIsCopiedAndInterpolatedLikeTheBound) {
+  Msg m;
+  std::vector<float> vl;
+  for (std::size_t i = 0; i < m.s.size(); ++i) vl.push_back(0.5f + 0.01f * static_cast<float>(i));
+  LapProfile p;
+  ASSERT_EQ(make_with(m, vl, &p), LapProfileStatus::kOk);
+  EXPECT_TRUE(p.has_v_lap);
+  EXPECT_NEAR(p.v_lap_at(1.0), 0.5, 1e-6);
+  EXPECT_NEAR(p.v_lap_at(1.25), 0.525, 1e-6);
+  EXPECT_NEAR(p.v_lap_at(0.0), 0.5, 1e-6);   // before s0: the first value
+  EXPECT_NEAR(p.v_lap_at(99.0), 1.1, 1e-6);  // beyond: the last value
+  p.active = false;
+  EXPECT_TRUE(std::isinf(p.v_lap_at(1.0)));
+}
+
+TEST(LapProfileVLap, AWrongLengthANegativeOrANonFiniteValueIsRefused) {
+  Msg m;
+  LapProfile p;
+  std::vector<float> vl(m.s.size(), 0.8f);
+  EXPECT_EQ(make_with(m, std::vector<float>(m.s.size() - 1, 0.8f), &p), LapProfileStatus::kBad);
+  EXPECT_FALSE(p.active);
+  vl[3] = -0.1f;
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  vl[3] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  vl[3] = std::numeric_limits<float>::infinity();
+  EXPECT_EQ(make_with(m, vl, &p), LapProfileStatus::kBad);
+  // v_lap without the three arrays is not "no profile"
+  Msg none(0);
+  EXPECT_EQ(make_with(none, {0.5f, 0.5f}, &p), LapProfileStatus::kBad);
+  EXPECT_EQ(make_with(none, {}, &p), LapProfileStatus::kNone);
+}
+
+// PLAN_PNP2 P6 memory proposals: the optional command arrays (LapGuidance u_speed_mps,
+// u_steering_rad), attached to a profile make_lap_profile accepted.
+TEST(LapProfileCommands, AbsentKeepsTheProfileAndLooksUpAsZero) {
+  Msg m;
+  LapProfile p;
+  ASSERT_EQ(m.make(&p), LapProfileStatus::kOk);
+  EXPECT_EQ(attach_lap_commands(nullptr, nullptr, 0, 0, &p), LapProfileStatus::kOk);
+  EXPECT_TRUE(p.active);
+  EXPECT_FALSE(p.has_u);
+  EXPECT_EQ(p.u_speed_at(1.0), 0.0);
+  EXPECT_EQ(p.u_steering_at(1.0), 0.0);
+}
+
+TEST(LapProfileCommands, PresentIsCopiedAndInterpolated) {
+  Msg m;
+  LapProfile p;
+  ASSERT_EQ(m.make(&p), LapProfileStatus::kOk);
+  std::vector<float> us, ud;
+  for (std::size_t i = 0; i < m.s.size(); ++i) {
+    us.push_back(0.5f + 0.01f * static_cast<float>(i));
+    ud.push_back(-0.1f + 0.002f * static_cast<float>(i));
+  }
+  ASSERT_EQ(attach_lap_commands(us.data(), ud.data(), us.size(), ud.size(), &p),
+            LapProfileStatus::kOk);
+  EXPECT_TRUE(p.has_u && p.active);
+  EXPECT_NEAR(p.u_speed_at(1.25), 0.525, 1e-6);
+  EXPECT_NEAR(p.u_steering_at(1.25), -0.095, 1e-6);
+  EXPECT_NEAR(p.u_speed_at(99.0), us.back(), 1e-6);  // beyond: the last value
+  p.active = false;
+  EXPECT_EQ(p.u_speed_at(1.25), 0.0);
+}
+
+TEST(LapProfileCommands, AWrongLengthANegativeSpeedOrANonFiniteValueRefusesTheProfile) {
+  Msg m;
+  const std::size_t n = m.s.size();
+  auto attach = [&](std::vector<float> us, std::vector<float> ud) {
+    LapProfile p;
+    EXPECT_EQ(m.make(&p), LapProfileStatus::kOk);
+    const LapProfileStatus st = attach_lap_commands(us.data(), ud.data(), us.size(), ud.size(), &p);
+    if (st == LapProfileStatus::kBad) EXPECT_FALSE(p.active);
+    return st;
+  };
+  const std::vector<float> ok(n, 0.6f);
+  EXPECT_EQ(attach(ok, ok), LapProfileStatus::kOk);
+  EXPECT_EQ(attach(std::vector<float>(n - 1, 0.6f), ok), LapProfileStatus::kBad);
+  EXPECT_EQ(attach(ok, {}), LapProfileStatus::kBad);
+  std::vector<float> bad = ok;
+  bad[2] = -0.1f;
+  EXPECT_EQ(attach(bad, ok), LapProfileStatus::kBad);
+  EXPECT_EQ(attach(ok, bad), LapProfileStatus::kOk);  // a negative steering angle is fine
+  bad[2] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(attach(bad, ok), LapProfileStatus::kBad);
+  EXPECT_EQ(attach(ok, bad), LapProfileStatus::kBad);
+  // commands on an inactive (refused or absent) profile are refused
+  LapProfile none;
+  EXPECT_EQ(attach_lap_commands(ok.data(), ok.data(), n, n, &none), LapProfileStatus::kBad);
+}

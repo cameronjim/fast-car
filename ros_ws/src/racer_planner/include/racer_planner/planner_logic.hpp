@@ -98,6 +98,10 @@ struct LogicParams {
   double conf_age_full_s = 0.25;
   double conf_age_zero_s = 0.60;
   double conf_rise_per_s = 1.0;
+  // PLAN_PNP2 P8: with a finite learned confidence on the track, the raw confidence is the
+  // minimum of it and the four ramps (the ramps stay as the floor of what is trusted, the rise
+  // limit and the no-track veto are unchanged). False: the ramps alone, as before.
+  bool use_learned_confidence = false;
   // Share of the speed cap kept at track confidence 0: cap * (f + (1 - f) * c).
   double freespace_speed_fraction = 0.7;
   // Slowing (PLAN_PNP P3): a plan under the speed floor (BelowSpeedFloor from a solved plan) while
@@ -117,6 +121,8 @@ struct TrackSummary {
   int valid_count = 0;
   double boundary_residual_m = 0.0;
   double intrusion_fraction = 0.0;
+  // PLAN_PNP2 P8: the perception bundle's learned confidence (NaN: none).
+  double learned_confidence = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct LogicInputs {
@@ -229,6 +235,7 @@ enum class ConfidenceBinding : std::uint8_t {
   kValidCount = 4,  // the valid station count ramp
   kAge = 5,         // the track age ramp
   kRise = 6,        // the raw confidence is higher: the rise limit holds it
+  kLearned = 7,     // PLAN_PNP2 P8: the learned confidence is lower than every ramp
 };
 
 // The binding part of a confidence `c` the planner used, given the raw value c_raw it came from

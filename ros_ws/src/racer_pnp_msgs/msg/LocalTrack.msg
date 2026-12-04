@@ -36,3 +36,7 @@ float32 intrusion_fraction
 # A consumer treats a message as "no track" if any array is not length 16, the spacing is not
 # 0.20 within 1e-6, the frame is not base_link, or any of the first valid_count entries is not
 # finite.
+# PLAN_PNP2 P8: the bundle's learned, calibrated probability that the centreline is within its
+# target error over the planner horizon (0 for an unusable track). NaN when the bundle carries no
+# confidence table or the backend is geometric; the planner then uses its ramps alone.
+float32 confidence

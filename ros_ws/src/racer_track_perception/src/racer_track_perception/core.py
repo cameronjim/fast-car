@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from racer_track_perception import fuse, geometric, preprocess, refine, selfcheck
 from racer_track_perception import track as tr
+from racer_track_perception.confidence import ConfidenceTable
 from racer_track_perception.runtime import CircConv1dV0
 from racer_track_perception.vehicle import LiveVehicle
 
@@ -54,6 +55,7 @@ class TrackPerceiver:
         refine_net: bool = False,
         refine_cfg: refine.RefineConfig | None = None,
         fuse_cfg: fuse.FuseConfig | None = None,
+        confidence_table: ConfidenceTable | None = None,
     ) -> None:
         if backend not in (BACKEND_NET, BACKEND_GEOMETRIC):
             raise ValueError(f"backend must be 'net' or 'geometric', got {backend!r}")
@@ -71,6 +73,8 @@ class TrackPerceiver:
         self.fuse_cfg = fuse_cfg if backend == BACKEND_NET else None
         if self.fuse_cfg is not None:
             self.refine_net = True
+        # PLAN_PNP2 P8: `Bundle.confidence_table`, the learned confidence of the net's track.
+        self.confidence_table = confidence_table if backend == BACKEND_NET else None
         # Scans on which the fusion fell back to the tracer's track (net output unusable).
         self.fuse_fallbacks = 0
         self.model_id = (model_id or "unknown") if backend == BACKEND_NET else GEOMETRIC_MODEL_ID
@@ -123,4 +127,6 @@ class TrackPerceiver:
             track.boundary_residual_m = math.nan
         if math.isinf(track.intrusion_fraction):
             track.intrusion_fraction = math.nan
+        if self.confidence_table is not None:
+            track.confidence = self.confidence_table.predict(track)
         return track

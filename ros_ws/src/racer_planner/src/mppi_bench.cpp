@@ -152,17 +152,22 @@ bool apply_mppi_param(const std::string& kv, MppiParams* mp, std::string* why) {
     return false;
   };
   if (k == "w_gate" || k == "gate_ttc_margin" || k == "gate_clear_margin" ||
-      k == "w_gate_barrier" || k == "gate_barrier_margin" || k == "lap_value_gain") {
+      k == "w_gate_barrier" || k == "gate_barrier_margin" || k == "lap_value_gain" ||
+      k == "w_lap_end_speed") {
     if (!num) return bad();
     (k == "w_gate"                ? mp->w_gate
      : k == "gate_ttc_margin"     ? mp->gate_ttc_margin
      : k == "gate_clear_margin"   ? mp->gate_clear_margin
      : k == "w_gate_barrier"      ? mp->w_gate_barrier
      : k == "gate_barrier_margin" ? mp->gate_barrier_margin
-                                  : mp->lap_value_gain) = d;
+     : k == "lap_value_gain"      ? mp->lap_value_gain
+                                  : mp->w_lap_end_speed) = d;
   } else if (k == "gate_barrier_steps") {
     if (!num || d != std::floor(d) || d < 0) return bad();
     mp->gate_barrier_steps = static_cast<int>(d);
+  } else if (k == "memory_samples") {
+    if (!num || d != std::floor(d) || d < 0 || d > kMaxMemorySamples) return bad();
+    mp->memory_samples = static_cast<int>(d);
   } else if (k == "gate_barrier_predicted") {
     if (!parse_bool(v, &mp->gate_barrier_predicted)) return bad();
   } else if (k == "lap_reward_mode") {
@@ -363,17 +368,19 @@ int main(int argc, char** argv) {
   gate_scan.range_max_m = 12.0;
   GateTable gate_table(gate_cfg->geometry, gate_cfg->limits);
   gate_table.build(gate_scan);
-  // A lap profile: bound 1.0 m/s, 0.9 s per metre of best lap.
+  // A lap profile: bound 1.0 m/s, 0.9 s per metre of best lap, fastest stored lap 0.95 m/s (so a
+  // K8 end speed cost is exercised when w_lap_end_speed is set).
   LapProfile lap_profile;
   {
-    std::vector<float> s, v, q;
+    std::vector<float> s, v, q, vl;
     for (int i = 0; i < 61; ++i) {
       s.push_back(static_cast<float>(0.1 * i));
       v.push_back(1.0f);
       q.push_back(static_cast<float>(10.0 - 0.9 * 0.1 * i));
+      vl.push_back(0.95f);
     }
-    make_lap_profile(s.data(), v.data(), q.data(), s.size(), v.size(), q.size(), 0.0, 0.0,
-                     &lap_profile);
+    make_lap_profile(s.data(), v.data(), q.data(), vl.data(), s.size(), v.size(), q.size(),
+                     vl.size(), 0.0, 0.0, &lap_profile);
   }
 
   LocalTrackData track;

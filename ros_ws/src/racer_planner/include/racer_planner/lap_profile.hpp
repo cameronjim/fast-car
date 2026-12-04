@@ -32,12 +32,26 @@ struct LapProfile {
   std::size_t n = 0;
   double v_bound[kLapProfileCapacity] = {};  // m/s, per station speed bound
   double q[kLapProfileCapacity] = {};        // s, per station time to finish
+  // PLAN_PNP2 P6: per station, the fastest any lap behind q drove there (LapGuidance v_lap_mps);
+  // has_v_lap false when the message carried none.
+  bool has_v_lap = false;
+  double v_lap[kLapProfileCapacity] = {};  // m/s
+  // PLAN_PNP2 P6 memory proposals: per station, the commands of the fastest lap behind q
+  // (LapGuidance u_speed_mps, u_steering_rad); has_u false when the message carried none.
+  bool has_u = false;
+  double u_speed[kLapProfileCapacity] = {};     // m/s
+  double u_steering[kLapProfileCapacity] = {};  // rad
 
   // Linear interpolation at station s (metres). Before s0 the first value is used. Beyond the
   // last station v_bound holds its last value and q continues with its last slope. An inactive
   // profile gives a large bound and 0.
   double v_bound_at(double s_m) const;
   double q_at(double s_m) const;
+  // As v_bound_at; +infinity when inactive or without v_lap.
+  double v_lap_at(double s_m) const;
+  // As v_bound_at (the last value beyond the last station); 0 when inactive or without u.
+  double u_speed_at(double s_m) const;
+  double u_steering_at(double s_m) const;
 };
 
 enum class LapProfileStatus {
@@ -54,6 +68,8 @@ enum class LapProfileStatus {
 //   5. v >= 0 everywhere;
 //   6. q is non-increasing: q[i+1] <= q[i] + 1e-3 everywhere;
 //   7. the age now_s - stamp_s is in [0, 0.5] seconds, both ends inclusive.
+// With v_lap (PLAN_PNP2 P6), also: its length is 0 (no v_lap, has_v_lap false) or that of s, and
+// every value is finite and >= 0. The overload without it is n_vl = 0.
 // out->active is false unless the result is kOk; out is not otherwise touched on kNone or kBad
 // except for the active flag.
 // The time make_lap_profile judges a profile's age at. On simulated time every node gets /clock on
@@ -67,6 +83,16 @@ double lap_profile_judge_time(double stamp_s, double now_s, double sim_skew_tole
 LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q, std::size_t n_s,
                                   std::size_t n_v, std::size_t n_q, double stamp_s, double now_s,
                                   LapProfile* out);
+LapProfileStatus make_lap_profile(const float* s, const float* v, const float* q, const float* vl,
+                                  std::size_t n_s, std::size_t n_v, std::size_t n_q,
+                                  std::size_t n_vl, double stamp_s, double now_s, LapProfile* out);
+
+// PLAN_PNP2 P6 memory proposals: attach the command arrays to a profile make_lap_profile
+// accepted. Both lengths 0: kOk, has_u false. Otherwise kBad unless `out` is active, both lengths
+// equal out->n, every value is finite and every speed is >= 0; on kBad out->active is set false
+// (the whole message is refused, as for any other bad array).
+LapProfileStatus attach_lap_commands(const float* u_speed, const float* u_steering,
+                                     std::size_t n_speed, std::size_t n_steering, LapProfile* out);
 
 }  // namespace racer_planner
 

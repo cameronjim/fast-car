@@ -100,6 +100,17 @@ struct MppiParams {
   // value term pays w_progress * v_cap per second of the stored lap gained, about v_cap / v_lap1
   // times the progress term per metre when the profile is the slow first lap.
   double lap_value_gain = 1.0;
+  // PLAN_PNP2 P6 (K8, 0 off): Q(s, v) knows the time to go only for states the stored laps
+  // reached. A rollout that ends at station s faster than v_lap(s) (the fastest lap behind Q
+  // there, LapGuidance v_lap_mps) adds w_progress * v_cap * w_lap_end_speed * (v_end - v_lap),
+  // seconds per m/s in the units of the cost-to-go term, to lap_trust. Not scaled by
+  // lap_value_gain, and nothing without v_lap.
+  double w_lap_end_speed = 0.0;
+  // PLAN_PNP2 P6 memory proposals (owner decision 4; 0 off, at most kMaxMemorySamples): with a
+  // lap profile carrying commands (LapGuidance u_speed_mps, u_steering_rad), this many noise
+  // samples are replaced by the stored lap's commands replayed from the car's station, at speed
+  // scales 1.0, 0.9 and 1.1 (in that order), each speed clipped to the cap and the lap bound.
+  int memory_samples = 0;
   // PLAN_PNP2 P9 learned first-lap terminal value (0 off, the default): while the track is in
   // use, no lap profile is active and SolveInput::terminal is set, a rollout that does not
   // collide adds c * w_progress * w_learned_terminal * preview_m * g(s_end, v_end), g the
@@ -250,6 +261,10 @@ struct SolveOutput {
   double best_still_cost = std::numeric_limits<double>::quiet_NaN();
   int clean_move = 0;
   int clean_still = 0;
+  // PLAN_PNP2 P6 memory proposals: the memory samples in this solve (0 without commands) and
+  // whether the lowest cost sample was one of them.
+  int memory_samples = 0;
+  bool best_is_memory = false;
   // PLAN_PNP2 P9: the learned terminal table was built and costed this solve.
   bool learned_terminal = false;
 };
@@ -275,6 +290,7 @@ constexpr int kMaxSamples = 4096;
 constexpr int kArcSteeringValues = 9;
 constexpr int kArcSpeedValues = 3;
 constexpr int kStructuredSamples = 2 + kArcSteeringValues * kArcSpeedValues;
+constexpr int kMaxMemorySamples = 3;
 
 // 3 tap smoothing (0.25, 0.5, 0.25) of the steering of a sequence, the end values repeated.
 void smooth_steering_3tap(Control* seq, int n);
@@ -311,6 +327,8 @@ class MppiSolver {
   // for tests.
   const std::vector<Control>& samples_buffer() const { return v_; }
   int horizon() const { return horizon_; }
+  // Sample k of the last solve (horizon() controls; k in [0, samples())), for tests and tools.
+  const Control* sample(int k) const { return &v_[static_cast<std::size_t>(k) * horizon_]; }
   int solve_threads() const;
 
   // Cost of one control sequence of horizon_steps controls (for tests and diagnostics).
@@ -349,7 +367,8 @@ class MppiSolver {
                           double steering, double max_m, double corridor_margin_m) const;
   double evaluate(const SolveInput& in, const Ctx& ctx, const Control* u, CostBreakdown* bd,
                   Pose2* poses) const;
-  void build_samples(const SolveInput& in, double v_cap);
+  // Returns the number of memory samples built (indices kStructuredSamples onward).
+  int build_samples(const SolveInput& in, const Ctx& ctx, double v_cap);
   SpeedLimiter limiter_of(const SolveInput& in, const Ctx& ctx, const CostBreakdown& base,
                           double plan_speed_mps, double v_cap);
 

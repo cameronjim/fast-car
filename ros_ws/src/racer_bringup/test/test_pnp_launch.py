@@ -122,6 +122,7 @@ def test_argument_defaults() -> None:
         "shadow_perception_bundle": "",
         "rt_sched": "off",
         "terminal_bundle": "",
+        "lap_descriptor_bundle": "",
         "dynamics_adaptation": "false",
         "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",

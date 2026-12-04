@@ -121,6 +121,7 @@ def test_argument_defaults() -> None:
         "deskew": "false",
         "shadow_perception_bundle": "",
         "rt_sched": "off",
+        "terminal_bundle": "",
         "dynamics_adaptation": "false",
         "recovery_enabled": "true",
         "dynamics_fast_mlp": "false",
@@ -1757,4 +1758,13 @@ def test_k8_is_k7_with_the_value_updated_every_lap_only() -> None:
         "value_profile_mode": "update",
         "value_laps": 3,
         "value_end_speed": True,
+    }
+
+
+def test_terminal_bundle_passes_the_bundle_and_weight_only_when_given() -> None:
+    mod = _module()
+    assert mod.terminal_parameters("") == {}
+    assert mod.terminal_parameters("/models/term-v1") == {
+        "terminal_bundle": "/models/term-v1",
+        "w_learned_terminal": mod.LEARNED_TERMINAL_WEIGHT,
     }

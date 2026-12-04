@@ -81,6 +81,8 @@ struct TickInput {
   const GateTable* gate = nullptr;
   // The lap profile (lap_profile.hpp), null or not active: no profile.
   const LapProfile* lap = nullptr;
+  // PLAN_PNP2 P9 learned terminal value (null: none; costed only with w_learned_terminal > 0).
+  const TerminalValueModel* terminal = nullptr;
   double gated_steering_rad = 0.0;  // where STARTING slews the steering from
   // Message counter and receipt time of the gated /drive (brief 42). The counter changes with every
   // gated message; with it constant (0, the default) no gated command is ever matched to a
@@ -157,6 +159,7 @@ struct TickOutput {
   // PLAN_PNP2 P6 memory proposals (SolveOutput).
   int memory_samples = 0;
   bool best_is_memory = false;
+  bool learned_terminal = false;  // PLAN_PNP2 P9: the learned terminal was costed this solve
   double speed_floor_mps = 0.0;
   ConfidenceBinding confidence_binding = ConfidenceBinding::kNoTrack;
 };

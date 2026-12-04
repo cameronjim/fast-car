@@ -52,6 +52,9 @@ Prototype switch (owner decision 29, default off):
   fitted at run time from /odom/wheel, status on `/pnp/dynamics/adaptation`, reset by an empty
   message on `/pnp/dynamics/adaptation_reset`. With false the planner gets no extra parameter and
   runs exactly as before. Independent of which `dynamics_bundle` is loaded.
+* `terminal_bundle` (default empty, PLAN_PNP2 P9): a learned first-lap terminal value bundle. Given,
+  the planner adds the learned correction to its progress term while no lap profile is active and
+  refuses the bundle on any mismatch; empty, the planner gets no extra parameter.
 * `dynamics_fast_mlp` (default false): the planner evaluates the bundle's learned MLP (the
   dyn-v0.7p residual) with a vectorised tanh, a few 1e-16 from the exact pass, checked against the
   bundle's golden rollouts at load; about 2.6x faster solves with dyn-v0.7p. No effect on a
@@ -391,6 +394,21 @@ def adaptation_parameters(enabled: bool) -> dict:
     """Planner parameters of the online speed adaptation: none when off, so a launch without it
     starts the planner exactly as before."""
     return {ADAPTATION_PARAM: True} if enabled else {}
+
+
+TERMINAL_BUNDLE_ARG = "terminal_bundle"
+#: PLAN_PNP2 P9: the planner's w_learned_terminal when a terminal bundle is given (the learned
+#: correction weighs as much as the progress term it corrects).
+LEARNED_TERMINAL_WEIGHT = 1.0
+
+
+def terminal_parameters(bundle: str) -> dict:
+    """PLAN_PNP2 P9 planner parameters of the learned first-lap terminal value: none without a
+    bundle, so a launch without it starts the planner exactly as before. The planner refuses a
+    bundle that does not match (it never falls back to the hand terminal)."""
+    if not bundle:
+        return {}
+    return {TERMINAL_BUNDLE_ARG: bundle, "w_learned_terminal": LEARNED_TERMINAL_WEIGHT}
 
 
 RECOVERY_PARAM = "recovery_enabled"
@@ -1153,6 +1171,8 @@ def _make_actions(context: LaunchContext) -> list:
     )
     adaptation = LaunchConfiguration(ADAPTATION_PARAM, default="false").perform(context).strip()
     planner_params.update(adaptation_parameters(_bool(adaptation, ADAPTATION_PARAM)))
+    terminal = LaunchConfiguration(TERMINAL_BUNDLE_ARG, default="").perform(context).strip()
+    planner_params.update(terminal_parameters(terminal))
     fast_mlp = LaunchConfiguration(FAST_MLP_PARAM, default="false").perform(context).strip()
     planner_params.update(fast_mlp_parameters(_bool(fast_mlp, FAST_MLP_PARAM)))
     mlp_float32 = LaunchConfiguration(MLP_FLOAT32_PARAM, default="false").perform(context).strip()
@@ -1208,6 +1228,8 @@ def _make_actions(context: LaunchContext) -> list:
     v_lap1 = float(v_lap1_text) if v_lap1_text else None
     lap_params = None
     log: list[str] = []
+    if terminal:
+        log.append(f"PLAN_PNP2 P9: learned first-lap terminal value from {terminal}")
     profile = LaunchConfiguration("profile", default=PROFILE_NONE).perform(context).strip()
     if profile != PROFILE_NONE:
         log.append(
@@ -1618,6 +1640,16 @@ def generate_launch_description() -> LaunchDescription:
                     "launch REFUSES to start (no fallback to SCHED_OTHER) when the policy is not "
                     "granted, so the stack container needs --ulimit rtprio=<n>. off (default): "
                     "the planner starts exactly as before, and the launch only logs its policy."
+                ),
+            ),
+            DeclareLaunchArgument(
+                TERMINAL_BUNDLE_ARG,
+                default_value="",
+                description=(
+                    "PLAN_PNP2 P9 (development): directory of a learned first-lap terminal value "
+                    "bundle. Given: the planner costs the learned correction while no lap profile "
+                    "is active (w_learned_terminal 1.0) and refuses a bundle that does not match. "
+                    "Empty (default): the planner is unchanged."
                 ),
             ),
             DeclareLaunchArgument(

@@ -122,6 +122,9 @@ MppiSolver::Ctx MppiSolver::make_ctx(const SolveInput& in) const {
     ctx.lap_s_now = in.lap->s0_m + since;
     ctx.lap_q_now = in.lap->q_at(ctx.lap_s_now);
   }
+  if (p_.w_learned_terminal > 0.0 && in.terminal != nullptr && ctx.use_track && !ctx.use_lap) {
+    ctx.use_terminal = ctx.terminal.build(*in.terminal, *in.track, in.v_cap_mps);
+  }
   return ctx;
 }
 
@@ -370,8 +373,13 @@ double MppiSolver::evaluate(const SolveInput& in, const Ctx& ctx, const Control*
     }
   }
   o.terminal = terminal;
+  o.learned_terminal = 0.0;
+  if (ctx.use_terminal && !collided) {
+    o.learned_terminal = c * p_.w_progress * p_.w_learned_terminal * ctx.terminal.preview_m() *
+                         ctx.terminal.lookup(s_end, alpha_step * s.v);
+  }
   o.total = o.progress + o.collision + o.clearance + o.boundary + o.lateral + o.smoothness +
-            o.steer_rate + o.terminal + o.gate + o.lap_trust + o.lap_terminal;
+            o.steer_rate + o.terminal + o.gate + o.lap_trust + o.lap_terminal + o.learned_terminal;
   o.s_end_m = s_end;
   o.progress_m = progress;
   o.min_clearance_m = min_clear;
@@ -476,7 +484,8 @@ SpeedLimiter MppiSolver::limiter_of(const SolveInput& in, const Ctx& ctx, const 
   const double d_term = pb.terminal - base.terminal;
   const double d_gate = pb.gate - base.gate;
   const double d_lap = pb.lap_trust - base.lap_trust;
-  const double reward = -((pb.progress - base.progress) + (pb.lap_terminal - base.lap_terminal));
+  const double reward = -((pb.progress - base.progress) + (pb.lap_terminal - base.lap_terminal) +
+                          (pb.learned_terminal - base.learned_terminal));
   const double d[4] = {d_clear, d_term, d_gate, d_lap};
   double positive = 0.0;
   int arg = -1;
@@ -547,6 +556,7 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
     }
   }
   SolveOutput out;
+  out.learned_terminal = ctx.use_terminal;
   out.samples = N;
   out.memory_samples = mem;
   out.best_is_memory = best >= kStructuredSamples && best < kStructuredSamples + mem;

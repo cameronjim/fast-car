@@ -49,6 +49,7 @@ add_library(racer_planner_core
   src/ego_motion.cpp
   src/gate_predictor.cpp
   src/lap_profile.cpp
+  src/terminal_value.cpp
   src/mppi.cpp
   src/worker_pool.cpp
   src/planner_logic.cpp
@@ -127,6 +128,7 @@ if(BUILD_TESTING)
     test/test_rng.cpp
     test/test_gate_predictor.cpp
     test/test_lap_profile.cpp
+    test/test_terminal_value.cpp
     test/test_mppi_costs.cpp
     test/test_planner_logic.cpp
     test/test_sample_budget.cpp

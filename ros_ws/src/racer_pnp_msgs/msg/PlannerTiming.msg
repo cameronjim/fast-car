@@ -91,3 +91,6 @@ bool slowing
 # or without commands), and whether the lowest cost sample was one of them.
 uint8 memory_samples
 bool best_is_memory
+# PLAN_PNP2 P9: the learned first-lap terminal value was costed this solve (w_learned_terminal
+# above 0, a terminal bundle loaded, the track in use and no lap profile active).
+bool learned_terminal

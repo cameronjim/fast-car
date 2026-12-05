@@ -404,6 +404,13 @@ export function TuneTab() {
             </select>
           </Field>
           {pErr.shadow_perception && <div class="why">{pErr.shadow_perception}</div>}
+          <Field label="Terminal value">
+            <select value={n.terminal_value} onChange={(e) => setPnp({ terminal_value: e.currentTarget.value })} aria-label="ML driver terminal value bundle">
+              <option value="">none</option>
+              {(pnp?.terminal_value ?? []).map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </Field>
+          <div class="sub">PLAN_PNP2 P9, development, off by default: a bounded correction to the first-lap progress term.</div>
         </Card>
 
         <Card title="Racer" icon="flag" tools={reset("tracker")}>

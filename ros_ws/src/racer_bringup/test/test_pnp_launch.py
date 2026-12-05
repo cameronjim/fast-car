@@ -138,7 +138,13 @@ def test_argument_defaults() -> None:
     assert declared["monitor"].choices == ["true", "false"]
     assert declared["rt_sched"].choices == ["off", "on"]
     assert declared["deskew"].choices == ["true", "false"]
-    assert declared["dynamics_adaptation"].choices == ["true", "false"]
+    assert declared["dynamics_adaptation"].choices == [
+        "off",
+        "speed",
+        "last_layer",
+        "true",
+        "false",
+    ]
     assert declared["recovery_enabled"].choices == ["true", "false"]
     assert declared["reset_on_brake"].choices == ["true", "false"]
     assert declared["dynamics_fast_mlp"].choices == ["true", "false"]
@@ -345,6 +351,55 @@ def test_dynamics_adaptation_bad_value_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
     with pytest.raises(RuntimeError):
         m._make_actions(_context(dynamics_adaptation="yes"))
+
+
+def test_dynamics_adaptation_off_mode_adds_nothing_like_false(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    params = []
+    for value in ("false", "off", "OFF"):
+        planner = next(
+            a
+            for a in m._make_actions(_context(dynamics_adaptation=value))
+            if getattr(a, "node_package", "") == "racer_planner"
+        )
+        params.append(_flat_params(planner))
+        assert m.ADAPTATION_PARAM not in params[-1]
+    assert params[0] == params[1] == params[2]  # exactly the parameters of a launch without it
+
+
+def test_dynamics_adaptation_speed_mode_is_the_old_true(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    got = []
+    for value in ("true", "speed"):
+        planner = next(
+            a
+            for a in m._make_actions(_context(dynamics_adaptation=value))
+            if getattr(a, "node_package", "") == "racer_planner"
+        )
+        got.append(_flat_params(planner))
+        assert got[-1][m.ADAPTATION_PARAM] is True
+    assert got[0] == got[1]
+
+
+def test_dynamics_adaptation_last_layer_mode_passes_the_mode(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    actions = m._make_actions(_context(dynamics_adaptation="last_layer"))
+    planner = next(a for a in actions if getattr(a, "node_package", "") == "racer_planner")
+    assert _flat_params(planner)[m.ADAPTATION_PARAM] == "last_layer"
+
+
+def test_adaptation_parameters_take_modes_and_the_old_booleans() -> None:
+    m = _module()
+    assert m.adaptation_parameters(False) == {} == m.adaptation_parameters("off")
+    assert m.adaptation_parameters(True) == {"dynamics_adaptation": True}
+    assert m.adaptation_parameters("speed") == {"dynamics_adaptation": True}
+    assert m.adaptation_parameters(" Last_Layer ") == {"dynamics_adaptation": "last_layer"}
+    for bad in ("yes", "", "lastlayer", "1"):
+        with pytest.raises(RuntimeError):
+            m.adaptation_parameters(bad)
 
 
 def test_dynamics_fast_mlp_is_off_by_default_and_adds_nothing(monkeypatch) -> None:

@@ -16,6 +16,7 @@ SpeedAdaptation::SpeedAdaptation(const SpeedAdaptationParams& params) : p_(param
       std::isfinite(p_.variance_max) ? std::max(p_.initial_variance, p_.variance_max) : 1.0;
   p_.error_sigma_mps =
       std::isfinite(p_.error_sigma_mps) && p_.error_sigma_mps > 0.0 ? p_.error_sigma_mps : 0.05;
+  p_.decay_tau_s = std::isfinite(p_.decay_tau_s) ? p_.decay_tau_s : 2.0;
   reset();
   resets_ = 0;
 }
@@ -48,8 +49,19 @@ bool SpeedAdaptation::update(double phi_bias, double phi_gain, double error_mps,
     reset();
     return false;
   }
-  if (!driving_forward || v_start < p_.min_speed_mps || span_s < p_.min_dt_s ||
-      span_s > p_.max_dt_s || std::fabs(error_mps) > p_.innovation_max_mps2 * span_s) {
+  if (!driving_forward || v_start < p_.min_speed_mps) {
+    // Outside the support: decay toward nominal (PLAN_PNP2 P7), by the window's length.
+    ++skipped_;
+    if (p_.decay_tau_s > 0.0 && span_s > 0.0 && (theta_[0] != 0.0 || theta_[1] != 0.0)) {
+      const double f = std::exp(-std::min(span_s, p_.max_dt_s) / p_.decay_tau_s);
+      theta_[0] *= f;
+      theta_[1] *= f;
+      ++decayed_;
+    }
+    return false;
+  }
+  if (span_s < p_.min_dt_s || span_s > p_.max_dt_s ||
+      std::fabs(error_mps) > p_.innovation_max_mps2 * span_s) {
     ++skipped_;
     return false;
   }
@@ -111,6 +123,7 @@ SpeedAdaptationStatus SpeedAdaptation::status() const {
   s.updates = updates_;
   s.skipped = skipped_;
   s.resets = resets_;
+  s.decayed = decayed_;
   s.at_limit = at_limit_;
   s.last_error_mps2 = last_error_;
   return s;

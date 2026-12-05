@@ -100,3 +100,31 @@ def test_parse_args_expands_the_prototype_profile_and_an_explicit_argument_wins(
     assert args.dynamics_fast_mlp is True and args.lap_memory == "v1"
     plain, none = runner.parse_args(["--track", "stadium"])
     assert none == {} and plain.lap_memory == "none"
+
+
+def test_plant_speed_gain_scales_the_bundle_gain_or_the_bridge_default():
+    p = runner.plant_parameters(NOMINAL_BUNDLE)
+    p["plant_speed_gain"] = 0.95
+    assert runner.scale_plant_speed_gain(dict(p), 0.9)["plant_speed_gain"] == pytest.approx(0.855)
+    assert runner.scale_plant_speed_gain({}, 0.9) == {"plant_speed_gain": pytest.approx(0.9)}
+    assert runner.scale_plant_speed_gain(dict(p), None) == p  # unscaled by default
+    with pytest.raises(ValueError):
+        runner.scale_plant_speed_gain({}, 0.0)
+
+
+def test_the_parser_takes_plant_speed_gain_and_the_adaptation_modes():
+    parse = runner.build_parser().parse_args
+    assert parse(["--track", "stadium"]).plant_speed_gain is None
+    assert parse(["--track", "stadium", "--plant-speed-gain", "0.9"]).plant_speed_gain == 0.9
+    assert parse(["--dynamics-adaptation", "--track", "stadium"]).dynamics_adaptation is True
+    assert (
+        parse(["--track", "stadium", "--dynamics-adaptation", "speed"]).dynamics_adaptation is True
+    )
+    assert (
+        parse(["--track", "stadium", "--dynamics-adaptation", "off"]).dynamics_adaptation is False
+    )
+    assert parse(["--track", "stadium", "--no-dynamics-adaptation"]).dynamics_adaptation is False
+    got = parse(["--track", "stadium", "--dynamics-adaptation", "last_layer"]).dynamics_adaptation
+    assert got == "last_layer"
+    with pytest.raises(SystemExit):
+        parse(["--track", "stadium", "--dynamics-adaptation", "yes"])

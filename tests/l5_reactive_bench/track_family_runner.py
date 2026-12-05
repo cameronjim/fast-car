@@ -173,6 +173,17 @@ def plant_overrides(args: argparse.Namespace) -> dict:
     return out
 
 
+def scale_plant_speed_gain(bridge: dict, scale: float | None) -> dict:
+    """--plant-speed-gain (PLAN_PNP2 P7): multiply the plant's steady state speed per /drive speed
+    (the --plant-bundle's speed_gain, else the bridge default 1.0) by `scale`. None: unchanged."""
+    if scale is None:
+        return bridge
+    if not (scale > 0.0):
+        raise ValueError(f"--plant-speed-gain must be above 0, got {scale}")
+    bridge["plant_speed_gain"] = float(bridge.get("plant_speed_gain", 1.0)) * float(scale)
+    return bridge
+
+
 def bridge_track_parameters(track: str, track_params: dict, seed: int, reverse: bool) -> dict:
     unknown = set(track_params) - set(_FLOAT_TRACK_KEYS) - set(_STRING_TRACK_KEYS) - {"obstacles"}
     if unknown:
@@ -820,6 +831,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
     if args.plant_bundle:
         bridge.update(plant_parameters(Path(args.plant_bundle)))
     bridge.update(plant_overrides(args))
+    scale_plant_speed_gain(bridge, getattr(args, "plant_speed_gain", None))
     mounted = args.lidar == "mounted" or localised
     if mounted:
         from racer_tools.vehicle_params_loader import load_vehicle_params
@@ -1840,6 +1852,15 @@ def run_benchmark(args: argparse.Namespace) -> dict:
     return result
 
 
+def _adaptation_value(text: str):
+    """--dynamics-adaptation MODE: False (off), True (speed, the bare flag) or "last_layer"."""
+    v = text.strip().lower()
+    table = {"off": False, "false": False, "speed": True, "true": True, "last_layer": "last_layer"}
+    if v not in table:
+        raise argparse.ArgumentTypeError(f"dynamics adaptation must be one of {sorted(table)}")
+    return table[v]
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The runner's argument parser (importable, so a battery command can be parsed in a test)."""
     parser = argparse.ArgumentParser(
@@ -1877,6 +1898,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="the /drive command acts this long after it arrives (s); overrides --plant-bundle",
+    )
+    parser.add_argument(
+        "--plant-speed-gain",
+        type=float,
+        default=None,
+        help="PLAN_PNP2 P7: multiply the plant's speed gain (steady state speed per /drive speed, "
+        "from --plant-bundle or the bridge's 1.0) by this factor, e.g. 0.9 for a car 10 percent "
+        "slower than its bundle says; default: unscaled",
     )
     parser.add_argument(
         "--plant-mirror-reverse",
@@ -1937,9 +1966,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--dynamics-adaptation",
-        action=argparse.BooleanOptionalAction,
+        nargs="?",
+        const=True,
         default=False,
-        help="driver pnp: the planner's dynamics_adaptation (pnp.launch.py)",
+        type=_adaptation_value,
+        help="driver pnp: the planner's dynamics_adaptation (pnp.launch.py, PLAN_PNP2 P7): bare "
+        "flag = speed (the old true), or a mode off | speed | last_layer",
+    )
+    parser.add_argument(
+        "--no-dynamics-adaptation",
+        dest="dynamics_adaptation",
+        action="store_const",
+        const=False,
+        help="driver pnp: dynamics_adaptation off (the default)",
     )
     parser.add_argument(
         "--recovery-enabled",

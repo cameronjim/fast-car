@@ -312,6 +312,10 @@ class MppiSolver {
 
   // Online speed correction of the rollout model (speed_adaptation.hpp); zero by default.
   void set_speed_correction(const SpeedCorrection& c) { model_.set_speed_correction(c); }
+  // Last-layer override of the rollout model's residual (PLAN_PNP2 P7); see DynamicsModel.
+  bool set_residual_last_layer(const double* rows, int count) {
+    return model_.set_residual_last_layer(rows, count);
+  }
 
   // Needs a distance field and either a valid track with confidence above 0 or a valid free-space
   // field (the planner decides "nothing drivable" before calling). Never allocates.

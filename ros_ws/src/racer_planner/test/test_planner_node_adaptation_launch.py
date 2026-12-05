@@ -89,7 +89,7 @@ class TestAdaptationOn(unittest.TestCase):
         enabled, bias, gain, _updates, _skipped, resets, _at_limit, _err = last
         self.assertEqual(enabled, 1.0)
         self.assertLessEqual(abs(bias), 0.5 + 1e-12)
-        self.assertLessEqual(abs(gain), 0.3 + 1e-12)
+        self.assertLessEqual(abs(gain), 0.05 + 1e-12)  # PLAN_PNP2 P7: +-5 percent
         self.reset_pub.publish(Empty())
         self.feeder.pump(1.0)
         self.assertEqual(list(self.adapt[-1].data)[5], resets + 1.0)

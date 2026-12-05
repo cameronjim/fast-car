@@ -1,6 +1,7 @@
 """L3: startup refusals. A bad checksum, a vehicle_params mismatch, v_max_mps above the bundle
 validity and a debug_stall_profile without use_sim_time (or a malformed one) each make the node
-exit non-zero before it publishes anything, naming the error.
+exit non-zero before it publishes anything, naming the error; so does a dynamics_adaptation that is
+not a mode, and last_layer with a bundle that has no residual (PLAN_PNP2 P7).
 
 Each node gets its own ROS_DOMAIN_ID (170 and up, used by no other test). Seven participants in one
 domain, created and torn down within the same moments, hit a race inside Fast-DDS 2.6 (Humble's
@@ -73,6 +74,11 @@ _STALL_BAD = _node("planner_stall_bad", _GOOD, use_sim_time=True, debug_stall_pr
 _STALL_RANGE = _node("planner_stall_range", _GOOD, use_sim_time=True, debug_stall_profile="1:99")
 # The guidance clock skew tolerance is for simulation only as well: refused without use_sim_time.
 _SKEW = _node("planner_sim_skew", _GOOD, sim_guidance_clock_skew_s=0.05)
+# PLAN_PNP2 P7: dynamics_adaptation is off | speed | last_layer (or the old false | true); any other
+# value refuses, and last_layer refuses a bundle with no residual (the L3 bundle has none).
+_ADAPT_BAD = _node("planner_adapt_bad", _GOOD, dynamics_adaptation="yes")
+_ADAPT_INT = _node("planner_adapt_int", _GOOD, dynamics_adaptation=2)
+_ADAPT_NO_RESIDUAL = _node("planner_adapt_no_residual", _GOOD, dynamics_adaptation="last_layer")
 
 
 @pytest.mark.launch_test
@@ -87,6 +93,9 @@ def generate_test_description():
             _STALL_BAD,
             _STALL_RANGE,
             _SKEW,
+            _ADAPT_BAD,
+            _ADAPT_INT,
+            _ADAPT_NO_RESIDUAL,
             # every process under test exits at startup; keep the launch alive for the checks
             KeepAliveProc(),
             launch_testing.actions.ReadyToTest(),
@@ -105,6 +114,9 @@ class TestPlannerNodeRefusals(unittest.TestCase):
             (_STALL_BAD, "StallProfileInvalid"),
             (_STALL_RANGE, "StallProfileInvalid"),
             (_SKEW, "SimClockSkewRefused"),
+            (_ADAPT_BAD, "ParameterInvalid: dynamics_adaptation"),
+            (_ADAPT_INT, "ParameterInvalid: dynamics_adaptation"),
+            (_ADAPT_NO_RESIDUAL, "AdaptationRefused"),
         ]
         for action, code in cases:
             proc_info.assertWaitForShutdown(process=action, timeout=30)
@@ -123,6 +135,9 @@ class TestPlannerNodeRefusalExitCodes(unittest.TestCase):
             _STALL_BAD,
             _STALL_RANGE,
             _SKEW,
+            _ADAPT_BAD,
+            _ADAPT_INT,
+            _ADAPT_NO_RESIDUAL,
         ):
             launch_testing.asserts.assertExitCodes(
                 proc_info, allowable_exit_codes=[1], process=action

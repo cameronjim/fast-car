@@ -229,6 +229,25 @@ class DynamicsModel {
 
   bool has_ground_motion() const { return ground_enabled_; }
 
+  // -- last-layer override (PLAN_PNP2 P7, last_layer_adaptation.hpp) ---------------------------
+  // The residual's last layer in rows: row i is [W3[i][0..H-1], b3[i]], so 2 * (H + 1) numbers
+  // (2 x 9 for the 4-8-8-2 dyn-v0.11). The residual is output_scale[i] * (row_i . [h2; 1]) with
+  // h2 the second hidden layer's activations, so it is linear in each row.
+  int residual_hidden() const { return residual_hidden_; }
+  int last_layer_row_size() const { return residual_hidden_ + 1; }
+  // The bundle's last layer in that layout (empty without a residual). Never the override.
+  std::vector<double> bundle_last_layer() const;
+  // The second hidden layer's H activations at (v, delta, speed_cmd, steering_cmd), from the
+  // bundle's first two layers in double with std::tanh (the exact pass, whatever fast_mlp and
+  // float32_mlp say; the override never changes them). Returns false without a residual.
+  bool residual_features(double v, double delta, double speed_cmd, double steering_cmd,
+                         double* h_out) const;
+  // Replace the last layer the step uses (2 * (H + 1) numbers in the layout above). The bundle's
+  // own numbers give back the bundle's step bit for bit. Returns false (and changes nothing)
+  // without a residual, for a wrong count or a non-finite number. Not thread safe: set it from the
+  // thread that steps this instance, between solves.
+  bool set_residual_last_layer(const double* rows, int count);
+
   // Online speed correction (speed_adaptation.hpp): dv <- dv * (1 + gain) + bias * dt while the
   // speed target is above 0, in both step contracts. A zero correction (the default, and always
   // when dynamics_adaptation is off) leaves the step bit for bit as the bundle's, so the golden

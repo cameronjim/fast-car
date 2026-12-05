@@ -3,6 +3,8 @@ writes, which the runtime loader must accept."""
 
 from __future__ import annotations
 
+import json
+import math
 import sys
 from pathlib import Path
 
@@ -89,3 +91,161 @@ def test_the_written_bundle_loads_with_its_table(tmp_path: Path, live) -> None:
     assert got is not None and got.temperature == pytest.approx(1.3)
     assert np.allclose(got.weights, w)
     assert bd.load_bundle(src, "track_perception", live).confidence_table is None
+
+
+# --- second fit (PLAN_PNP2 P8 fit 2): cells, extra features, drive windows, verdict ---------
+
+
+def straight_track(n: int = 10) -> tr.LocalTrackData:
+    t = tr.LocalTrackData()
+    t.x_m = np.arange(tr.K_STATIONS, dtype=np.float32) * 0.2
+    t.y_m = np.zeros(tr.K_STATIONS, dtype=np.float32)
+    t.valid_count = n
+    return t
+
+
+def test_max_turn_is_the_largest_heading_step_within_the_horizon() -> None:
+    t = straight_track()
+    assert cf.max_turn(t, 8) == pytest.approx(0.0)
+    # a 0.7 rad kink at station 4: inside an 8 station horizon, outside a 4 station one
+    t.x_m[5:] = t.x_m[4] + np.cos(0.7) * 0.2 * np.arange(1, tr.K_STATIONS - 4)
+    t.y_m[5:] = np.sin(0.7) * 0.2 * np.arange(1, tr.K_STATIONS - 4)
+    assert cf.max_turn(t, 8) == pytest.approx(0.7, abs=1e-5)
+    assert cf.max_turn(t, 4) == pytest.approx(0.0, abs=1e-6)
+    assert cf.max_turn(t, 8) >= cf.CORNER_TURN_RAD
+    t.valid_count = 2  # fewer than 3 stations: no heading change to measure
+    assert cf.max_turn(t, 8) == 0.0
+
+
+def test_disagreement_is_the_largest_shared_station_distance_capped() -> None:
+    a, b = straight_track(10), straight_track(6)
+    b.y_m = b.y_m + 0.05
+    b.y_m[5] = 0.3
+    b.y_m[7] = 9.0  # beyond b's valid stations: ignored
+    assert cf.disagreement(a, b, 8) == pytest.approx(0.3)
+    assert cf.disagreement(a, b, 3) == pytest.approx(0.05)
+    b.y_m[2] = 5.0
+    assert cf.disagreement(a, b, 8) == cf.DISAGREEMENT_CAP_M
+    assert cf.disagreement(a, tr.no_track(), 8) == cf.DISAGREEMENT_CAP_M
+
+
+def test_bag_specs_parse_windows_and_overlaps() -> None:
+    whole = cf.BagSpec.parse("bagA")
+    assert whole == cf.BagSpec("bagA") and math.isinf(whole.t0) and math.isinf(whole.t1)
+    d1, d2 = cf.BagSpec.parse("bagA@:100"), cf.BagSpec.parse("bagA@100:200.5")
+    assert (d1.t0, d1.t1) == (-math.inf, 100.0) and (d2.t0, d2.t1) == (100.0, 200.5)
+    assert not cf.specs_overlap(d1, d2)  # [t0, t1): adjacent drives share no scan
+    assert cf.specs_overlap(whole, d2) and cf.specs_overlap(cf.BagSpec.parse("bagA@150:"), d2)
+    assert not cf.specs_overlap(cf.BagSpec("bagB"), whole)
+    for bad in ("bagA@100", "@1:2", "bagA@5:5", "bagA@x:3"):
+        with pytest.raises(ValueError):
+            cf.BagSpec.parse(bad)
+
+
+def test_overlapping_drives_in_two_splits_are_refused() -> None:
+    with pytest.raises(SystemExit):
+        cf.main(
+            ["--bundle", "b", "--labels", "l", "--bags-root", "r", "--out-dir", "o"]
+            + ["--fit", "bagA@:200", "--cal", "bagA@150:", "--test", "bagB"]
+        )
+
+
+def test_collect_keeps_only_the_window_and_finds_its_own_direction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    n = 6
+    stamps = np.arange(n, dtype=np.float64) * 10.0
+    scans = cf.sl.ScanSet(stamps, np.ones((n, 4), np.float32), 0.0, 1.0, 0.1, 10.0)
+    monkeypatch.setattr(cf.sl, "load_scanset", lambda *_a, **_k: (scans, stamps, np.full(n, 1.0)))
+    path = np.zeros((n, 3, 2))
+    path[:, :, 0] = [0.0, 1.0, 2.0]
+    path[:3, -1, 1] = -0.5  # scans 0-2 bend right (cw), 3-5 left (ccw)
+    path[3:, -1, 1] = 0.5
+    label = np.zeros((n, tr.K_STATIONS, 5), np.float32)
+    label[:, :, 0] = np.arange(tr.K_STATIONS) * 0.2
+    np.savez(
+        tmp_path / "bagA.npz",
+        index=np.arange(n),
+        label=label,
+        valid_count=np.full(n, 16),
+        path_xy=path,
+    )
+
+    class Fixed:
+        def process(self, *_a: object) -> tr.LocalTrackData:
+            t = straight_track(10)
+            t.boundary_residual_m, t.intrusion_fraction = 0.05, 0.0
+            t.sigma_m = np.full(tr.K_STATIONS, 0.05, np.float32)
+            return t
+
+    out = cf.Samples()
+    spec = cf.BagSpec.parse("bagA@30:")
+    cf.collect(spec, tmp_path / "bagA", tmp_path, Fixed(), 8, 0.1, out, tracer=Fixed())
+    a = out.arrays()
+    assert len(a["y"]) == 3 and set(a["direction"]) == {"ccw"}
+    assert set(a["bag"]) == {"bagA@30:inf"}
+    assert np.all(a["y"] == 1.0) and np.allclose(a["extra"][:, 1], 0.0)
+    assert not a["corner"].any()
+    out2 = cf.Samples()
+    cf.collect(cf.BagSpec("bagA"), tmp_path / "bagA", tmp_path, Fixed(), 8, 0.1, out2)
+    a2 = out2.arrays()
+    assert len(a2["y"]) == n and np.all(a2["extra"][:, 1] == cf.DISAGREEMENT_CAP_M)
+
+
+def sets_for_model(seed: int, n: int = 3000):
+    x, y = synthetic(n, seed)
+    rng = np.random.default_rng(seed + 10)
+    extra = np.column_stack([rng.uniform(0.0, 1.0, n), rng.uniform(0.0, 0.5, n)])
+    direction = np.where(rng.uniform(size=n) < 0.5, "cw", "ccw")
+    return {
+        "x": x,
+        "y": y,
+        "extra": extra,
+        "corner": extra[:, 0] >= cf.CORNER_TURN_RAD,
+        "direction": direction,
+        "bag": np.array(["b"] * n),
+        "speed": np.ones(n),
+    }
+
+
+def test_model_forms_and_which_can_be_a_runtime_table() -> None:
+    fit, cal, test = sets_for_model(3), sets_for_model(4), sets_for_model(5)
+    plain = cf.Model((), False)
+    plain.fit(fit, cal)
+    table = plain.table(8, 0.1)
+    assert table is not None
+    p_t, _p_p = plain.predict(test)
+    assert np.allclose(p_t, table.predict_features(test["x"]))  # the shipped table is the model
+    assert cf.ece(p_t, test["y"]) < 0.05
+    extra = cf.Model(("curvature", "disagreement"), False)
+    extra.fit(fit, cal)
+    assert extra.table(8, 0.1) is None
+    assert np.all(extra.parts["all"]["weights"] * np.array(extra.signs()) >= 0.0)
+    cells = cf.Model((), True)
+    cells.fit(fit, cal)
+    assert set(cells.parts) == {"corner", "arc"} and cells.table(8, 0.1) is None
+    s = cf.score(cells, test)
+    for key in ("all", "cw", "ccw", "cw/corner", "cw/arc", "ccw/corner", "ccw/arc"):
+        assert key in s
+    assert s["cw/corner"]["n"] + s["cw/arc"]["n"] == s["cw"]["n"]
+    assert json.loads(json.dumps(cells.to_dict()))["per_cell"] is True
+
+
+def test_platt_recovers_slope_and_offset() -> None:
+    rng = np.random.default_rng(7)
+    logit = rng.normal(0.0, 2.0, 20000)
+    y = (rng.uniform(size=logit.size) < 1.0 / (1.0 + np.exp(-(0.5 * logit + 1.0)))).astype(float)
+    a, b = cf.fit_platt(logit, y)
+    assert a == pytest.approx(0.5, abs=0.05) and b == pytest.approx(1.0, abs=0.08)
+
+
+def test_the_verdict_needs_every_target_in_both_directions() -> None:
+    good = {"ece_learned": 0.03, "brier_improvement": 0.2}
+    assert cf.verdict({"cw": good, "ccw": good}, 0.1)["met"]
+    assert not cf.verdict({"cw": good, "ccw": good}, 0.31)["met"]  # head over 0.3 ms
+    assert not cf.verdict({"cw": good, "ccw": good}, None)["met"]  # head cost unknown
+    assert not cf.verdict({"cw": good}, 0.1)["met"]  # no held-out ccw
+    v = cf.verdict({"cw": good, "ccw": {"ece_learned": 0.05, "brier_improvement": 0.5}}, 0.1)
+    assert not v["met"] and not v["ccw"]["met"]  # ECE must be under 0.05
+    v = cf.verdict({"cw": {"ece_learned": 0.01, "brier_improvement": 0.09}, "ccw": good}, 0.1)
+    assert not v["cw"]["met"]

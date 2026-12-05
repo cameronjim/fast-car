@@ -42,6 +42,7 @@ export const DEFAULT_PREFS: Prefs = {
     rt_sched: false,
     recovery_off: false,
     v_cap_step_mps: null,
+    terminal_value: "",
   },
   tracker: { raceline: "" },
 };
@@ -374,6 +375,7 @@ export function pnpBody(p: Prefs, options: Options | null) {
   const pnp = options?.pnp;
   const on = lapChoice(n) !== "off";
   const shadow = selectedParamsFile(n.shadow_perception, pnp?.perception);
+  const terminal = selectedParamsFile(n.terminal_value, pnp?.terminal_value);
   return {
     mode: "pnp",
     pnp_backend: n.backend,
@@ -397,6 +399,7 @@ export function pnpBody(p: Prefs, options: Options | null) {
     pnp_dynamics_adaptation: n.dynamics_adaptation ? true : undefined,
     pnp_rt_sched: n.rt_sched ? true : undefined,
     pnp_recovery_off: n.recovery_off ? true : undefined,
+    pnp_terminal_value: terminal || undefined,
     ...(ratioSent(n) ? { pnp_lap_length_ratio_min: n.lap_length_ratio_min, pnp_lap_length_ratio_max: n.lap_length_ratio_max } : {}),
   };
 }
@@ -469,6 +472,8 @@ export function pnpSummary(p: Prefs, options: Options | null = null): string {
   if (n.recovery_off) parts.push("no reverse");
   const shadow = pnpBody(p, options).pnp_shadow_perception;
   if (shadow) parts.push(`shadow ${shadow}`);
+  const terminal = pnpBody(p, options).pnp_terminal_value;
+  if (terminal) parts.push(`terminal ${terminal}`);
   return parts.join(", ");
 }
 

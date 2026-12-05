@@ -118,6 +118,7 @@ describe("Api", () => {
       pnp_lap_counter: false,
       pnp_require_lap_counter: false,
       pnp_shadow_perception: "trackperc-shadow",
+      pnp_terminal_value: "terminal-v0",
     };
     await new Api(memoryTokens("t"), fetchImpl).startDrive(body);
     const [path, init] = fetchImpl.mock.calls[0];

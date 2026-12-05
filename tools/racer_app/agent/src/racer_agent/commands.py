@@ -532,6 +532,8 @@ class PnpLap:
     recovery_off: object = False
     # PLAN_PNP P4: the lap memory's cap step per clean lap (D v0); None: not sent.
     v_cap_step_mps: object = None
+    # PLAN_PNP2 P9: a learned first-lap terminal value bundle (terminal_bundle); "": not sent.
+    terminal_container_path: object = ""
 
 
 def parse_launch_declarations(text: str) -> dict[str, tuple[str, ...] | None]:
@@ -635,6 +637,8 @@ def _pnp_lap_args(
         raise CommandError(f"pnp lap source must be one of {list(PNP_LAP_SOURCES)}")
     if not isinstance(lap.shadow_container_path, str):
         raise CommandError("pnp shadow perception bundle must be a bundle name")
+    if not isinstance(lap.terminal_container_path, str):
+        raise CommandError("pnp terminal value bundle must be a bundle name")
     ratios = (lap.length_ratio_min, lap.length_ratio_max)
     if not all(_is_number(r) for r in ratios):
         raise CommandError("pnp lap length ratios must be numbers")
@@ -695,6 +699,9 @@ def _pnp_lap_args(
         shadow = _pnp_bundle(str(lap.shadow_container_path), "shadow perception bundle")
         if driving_bundle and shadow == driving_bundle:
             raise CommandError("the shadow perception bundle cannot be the driving one")
+    terminal = ""
+    if lap.terminal_container_path:
+        terminal = _pnp_bundle(str(lap.terminal_container_path), "terminal value bundle")
 
     used: list[tuple[str, str, str | None]] = []  # launch argument, value, choice to check
     if lap.v_lap1_mps is not None:
@@ -732,6 +739,8 @@ def _pnp_lap_args(
     if ratio_on:
         used.append(("lap_length_ratio_min", f"{r_lo:.2f}", None))
         used.append(("lap_length_ratio_max", f"{r_hi:.2f}", None))
+    if terminal:
+        used.append(("terminal_bundle", terminal, None))
     if launch is not None:
         for arg, _value, choice in used:
             if arg not in launch or (choice is not None and choice not in (launch[arg] or ())):

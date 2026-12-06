@@ -12,8 +12,10 @@ the code under test.
 The evidence that a process was starved is in the run itself: a gap in the planner's /drive_raw or in
 safety_node's /drive, both of which are published at 50 Hz in sim time. A run that FAILS its
 judgement and has such a gap is run again, at most MAX_ATTEMPTS attempts in all, with the same
-judgement every time. A run that fails without such a gap fails at once, and a run that passes is not
-looked at. No threshold, gate or assertion is relaxed: a defect that fails the judgement on every
+judgement every time. The second piece of evidence is a runner that heard the planner only after it
+was already DRIVING (`missed_planner_start`): its subscription matched late, so the start of the
+ground truth it records is late. A run that fails without either fails at once, and a run that passes
+is not looked at. No threshold, gate or assertion is relaxed: a defect that fails the judgement on every
 attempt still fails the test, and the output names each starved attempt.
 """
 
@@ -27,6 +29,8 @@ from collections.abc import Callable
 #: and four, so a 40 ms gap is not lost to float rounding.
 STARVED_GAP_S = 0.035
 MAX_ATTEMPTS = 3
+#: PlannerStatus.STATE_DRIVING.
+PLANNER_STATE_DRIVING = 1
 
 
 def starvation_gap_s(result: dict) -> float:
@@ -36,6 +40,29 @@ def starvation_gap_s(result: dict) -> float:
         float(result.get("drive_raw", {}).get("max_gap_s", 0.0)),
         float(result.get("safety_drive", {}).get("max_gap_s", 0.0)),
     )
+
+
+def missed_planner_start(result: dict) -> bool:
+    """The runner's planner status subscription matched after the car had started: the first status
+    it received was already DRIVING (`planner_first_state`). The planner reports STARTING (or a
+    NO_* state) for at least 25 solves before its first DRIVING, so a runner that heard the planner
+    from the start always sees a non-DRIVING state first. In a loaded container DDS discovery of
+    the newly spawned planner can take seconds (docs/notes/main-canary-flakes-2026-11-18.md 4a),
+    and the runner's receipt of "the first DRIVING report", which starts the registered truth
+    (track_family_runner.registered_truth), then falls after the car has left the line: a ground
+    truth lap goes missing (main CI, L5 OD canary: gt laps [13.54, 13.55], planner_states
+    {'1': 2034}, no STARTING). Like a gap, it is evidence about the machine, not the stack."""
+    return result.get("planner_first_state") == PLANNER_STATE_DRIVING
+
+
+def starved_reason(result: dict) -> str:
+    """Why a failing attempt counts as starved, for the log line ('' when it does not)."""
+    gap = starvation_gap_s(result)
+    if gap > STARVED_GAP_S:
+        return f"the machine starved a process (longest gap in /drive_raw or /drive {gap} s)"
+    if missed_planner_start(result):
+        return "the runner heard the planner only after it was DRIVING (late DDS discovery)"
+    return ""
 
 
 def run_judged(
@@ -52,7 +79,7 @@ def run_judged(
     of the attempt that passed."""
 
     def default_starved(result: dict) -> bool:
-        return starvation_gap_s(result) > STARVED_GAP_S
+        return bool(starved_reason(result))
 
     is_starved = starved or default_starved
     for attempt in range(1, max_attempts + 1):
@@ -63,10 +90,8 @@ def run_judged(
         except AssertionError:
             if attempt == max_attempts or not is_starved(result):
                 raise
-            say(
-                f"attempt {attempt} failed and the machine starved a process "
-                f"(longest gap in /drive_raw or /drive {starvation_gap_s(result)} s): run again"
-            )
+            why = starved_reason(result) or "the caller's starvation rule fired"
+            say(f"attempt {attempt} failed and {why}: run again")
             continue
         return result
     raise AssertionError("max_attempts must be at least 1")

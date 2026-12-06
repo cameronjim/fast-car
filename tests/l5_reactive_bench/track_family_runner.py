@@ -1671,6 +1671,11 @@ def run_benchmark(args: argparse.Namespace) -> dict:
             result["planner_states"] = {
                 str(s): planner_states.count(s) for s in set(planner_states)
             }
+            # The first planner status this process received. The planner always reports at least
+            # one non-DRIVING state first (its warm start gate needs 25 solves), so DRIVING here
+            # means this process's subscription matched after the car had started
+            # (starvation.missed_planner_start).
+            result["planner_first_state"] = planner_states[0] if planner_states else None
             result["start_missing"] = {
                 str(m): start_missing.count(m) for m in sorted(set(start_missing))
             }

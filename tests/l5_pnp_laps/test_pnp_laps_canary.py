@@ -157,7 +157,8 @@ def assert_truth_valid(result: dict) -> None:
 def run_judged(tmp_path, capsys, judge, report, **run_args) -> dict:
     """run_runner, the truth validity check and `judge` as ONE judgement that is run again, at most
     starvation.MAX_ATTEMPTS attempts in all, when a failing attempt was starved: a gap in the
-    planner's /drive_raw or in safety_node's /drive (starvation.py), or a truth recording the
+    planner's /drive_raw or in safety_node's /drive, a runner that heard the planner only once it
+    was DRIVING (starvation.py), or a truth recording the
     runner itself could not make valid (no scan at the start, a truth that begins after crossing 0:
     its process was not scheduled in time). The judgement is the same for every attempt."""
 
@@ -172,6 +173,7 @@ def run_judged(tmp_path, capsys, judge, report, **run_args) -> dict:
     def starved(result: dict) -> bool:
         return (
             starvation.starvation_gap_s(result) > starvation.STARVED_GAP_S
+            or starvation.missed_planner_start(result)
             or result.get("truth_valid") is not True
         )
 

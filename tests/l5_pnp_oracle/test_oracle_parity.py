@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -39,6 +40,16 @@ SCAN_PERIOD_S = 0.1
 ODOM_PERIOD_S = 0.01
 #: Both messages of a scan arrive within this of each other (s): well under the scan period.
 MAX_ARRIVAL_SPREAD_S = 0.05
+#: Scans sent first and not timed: each node's first scan callback pays one-off costs (the first
+#: publish of LocalTrack, lazy imports and allocations). On main CI the first scan alone arrived
+#: 0.050 and 0.051 s apart while every later one was within 0.003 s (jobs 145845896125,
+#: 145935709450). Their messages are still required, one per scan, with the same shapes.
+WARMUP_SCANS = 3
+#: Pause after each node exits, before the next is stopped (tests/launch_support/orderly_shutdown.py:
+#: two participants leaving the domain at once race inside Fast-DDS 2.6). Stopping both at once
+#: left oracle_track_node alive past its 15 s wait in CI (jobs 143403477541, 144890632999).
+SETTLE_S = 0.5
+EXIT_TIMEOUT_S = 15.0
 
 
 def executable(package: str, name: str) -> str:
@@ -141,7 +152,7 @@ def test_same_scans_same_stamps_same_timing(tmp_path, scan_first):
         n_beams = 720
         angle_inc = 2.0 * math.pi / n_beams
         ranges = np.full(n_beams, 1.5, dtype=np.float32).tolist()
-        for k in range(N_SCANS):
+        for k in range(WARMUP_SCANS + N_SCANS):
             t_scan = base + k * SCAN_PERIOD_S
             sec, nsec = stamp_of(t_scan)
             scan = LaserScan()
@@ -182,10 +193,11 @@ def test_same_scans_same_stamps_same_timing(tmp_path, scan_first):
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
-        for p in procs:
-            p.terminate()
-        for p in procs:
-            p.wait(timeout=15)
+        # one participant leaves at a time, newest first, each on SIGINT (orderly_shutdown.py)
+        for p in reversed(procs):
+            p.send_signal(signal.SIGINT)
+            p.wait(timeout=EXIT_TIMEOUT_S)
+            time.sleep(SETTLE_S)
 
     expected = set(scans)
     assert set(arrivals["geometric-v1"]) == expected, "the perception node missed scans"
@@ -193,5 +205,7 @@ def test_same_scans_same_stamps_same_timing(tmp_path, scan_first):
     assert shapes["oracle"] == shapes["geometric-v1"], (
         "same frame, spacing and array lengths: " + str(shapes)
     )
-    spread = [abs(arrivals["oracle"][s] - arrivals["geometric-v1"][s]) for s in scans]
+    timed = scans[WARMUP_SCANS:]
+    assert len(timed) == N_SCANS
+    spread = [abs(arrivals["oracle"][s] - arrivals["geometric-v1"][s]) for s in timed]
     assert max(spread) < MAX_ARRIVAL_SPREAD_S, f"arrival spread {max(spread):.3f} s"

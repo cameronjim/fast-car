@@ -152,3 +152,40 @@ def test_the_pnp_canary_timing_cases_use_the_shared_rule_not_a_drive_raw_only_on
     assert "STARVED_GAP_S" not in source
     assert 'get("max_gap_s"' not in source
     assert source.count("starvation.run_judged(") >= 2
+
+
+# main CI, L5 OD canary (job 145860065544): the runner's first planner status was already DRIVING
+# (planner_states {'1': 2013}, no STARTING), the registered truth began after the car had left the
+# line and one ground truth lap was missing, with no gap in either stream.
+LATE_MATCH = {**HEALTHY, "planner_first_state": starvation.PLANNER_STATE_DRIVING}
+HEARD_START = {**HEALTHY, "planner_first_state": 0}
+
+
+def test_a_runner_that_heard_the_planner_only_once_driving_missed_the_start() -> None:
+    assert starvation.missed_planner_start(LATE_MATCH)
+    assert not starvation.missed_planner_start(HEARD_START)
+    assert not starvation.missed_planner_start({**HEALTHY, "planner_first_state": 4})  # NO_ODOM
+    assert not starvation.missed_planner_start(HEALTHY)  # not a pnp run: no planner status
+    assert not starvation.missed_planner_start({**HEALTHY, "planner_first_state": None})
+
+
+def test_a_failing_late_match_is_run_again_and_says_why() -> None:
+    out, said, calls = judged([LATE_MATCH, HEARD_START], {0})
+    assert out["attempt"] == 1 and len(calls) == 2
+    assert any("only after it was DRIVING" in line for line in said)
+
+
+def test_a_late_match_that_passes_is_not_run_again() -> None:
+    out, _, calls = judged([LATE_MATCH], set())
+    assert out["attempt"] == 0 and len(calls) == 1
+
+
+def test_a_late_match_on_every_attempt_still_fails_at_the_cap() -> None:
+    with pytest.raises(AssertionError, match="attempt 2 failed"):
+        judged([LATE_MATCH] * 3, {0, 1, 2})
+
+
+def test_the_starved_reason_names_the_gap_first_and_is_empty_when_healthy() -> None:
+    assert "0.34" in starvation.starved_reason({**SAFETY_STARVED, "planner_first_state": 1})
+    assert "DRIVING" in starvation.starved_reason(LATE_MATCH)
+    assert starvation.starved_reason(HEARD_START) == ""

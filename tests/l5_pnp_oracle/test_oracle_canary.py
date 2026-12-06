@@ -29,6 +29,9 @@ pytest.importorskip("rclpy")
 pytest.importorskip("f1tenth_gym")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tests" / "l5_reactive_bench"))
+import starvation
+
 RUNNER = REPO_ROOT / "tests" / "l5_reactive_bench" / "track_family_runner.py"
 BUNDLE = REPO_ROOT / "config" / "pnp" / "fixtures" / "dyn-car-2026-11-12"
 
@@ -74,8 +77,9 @@ def plant_flags() -> list[str]:
     ]
 
 
-def run_od(tmp_path: Path, domain: int, backend: str, protrusion_m: float) -> dict:
+def run_od_once(tmp_path: Path, domain: int, backend: str, protrusion_m: float) -> dict:
     out = tmp_path / "result.json"
+    out.unlink(missing_ok=True)
     command = [
         sys.executable,
         str(RUNNER),
@@ -119,14 +123,40 @@ def run_od(tmp_path: Path, domain: int, backend: str, protrusion_m: float) -> di
     return result
 
 
-def check(result: dict, backend: str, capsys: pytest.CaptureFixture[str]) -> None:
+def report(result: dict, backend: str) -> str:
+    return (
+        f"\nl5_pnp_oracle OD ccw {backend}: gt laps {result['gt_lap_times_by_crossing_s']} "
+        f"contacts {result['wall_contacts']} safety_brakes {result['safety_brakes']} "
+        f"planner_states {result['planner_states']} "
+        f"first state {result.get('planner_first_state')} "
+        f"ticks {result.get('pnp_ticks')} passes {result.get('obstacle_passes')}"
+    )
+
+
+def run_od_judged(tmp_path, capsys, backend: str, domain: int, protrusion_m: float, extra=None):
+    """One judgement (`check`, plus `extra`), run again when a failing attempt was starved
+    (tests/l5_reactive_bench/starvation.py: a gap in /drive_raw or /drive, or a runner that heard
+    the planner only once it was DRIVING). The judgement is the same for every attempt."""
+
+    def judge(result: dict) -> None:
+        if extra is not None:
+            extra(result)
+        check(result)
+
+    def say(line: str) -> None:
+        with capsys.disabled():
+            print(line)
+
+    return starvation.run_judged(
+        lambda: run_od_once(tmp_path, domain, backend, protrusion_m),
+        judge,
+        lambda result: report(result, backend),
+        say,
+    )
+
+
+def check(result: dict) -> None:
     gt = result["gt_lap_times_by_crossing_s"]
-    with capsys.disabled():
-        print(
-            f"\nl5_pnp_oracle OD ccw {backend}: gt laps {gt} contacts {result['wall_contacts']} "
-            f"safety_brakes {result['safety_brakes']} planner_states {result['planner_states']} "
-            f"ticks {result.get('pnp_ticks')} passes {result.get('obstacle_passes')}"
-        )
     assert len(gt) >= LAPS, result.get("stopped_because")
     assert result["wall_contacts"] == 0
     assert result["publisher_nodes"] == {
@@ -142,14 +172,15 @@ def check(result: dict, backend: str, capsys: pytest.CaptureFixture[str]) -> Non
 
 @pytest.mark.parametrize("backend, domain", [("geometric", 86), ("oracle", 87)])
 def test_od_with_a_0_15_box_is_lapped(tmp_path, capsys, backend, domain):
-    result = run_od(tmp_path, domain, backend, OD_TOOLING)
-    if backend == "oracle":
-        assert "oracle_track_node" in result["pnp"]
-        assert "track_perception_node" not in result["pnp"]
-        assert (tmp_path / "work" / "ground_truth_track.npz").exists()
-    else:
-        assert "track_perception_node" in result["pnp"]
-    check(result, backend, capsys)
+    def which_backend(result: dict) -> None:
+        if backend == "oracle":
+            assert "oracle_track_node" in result["pnp"]
+            assert "track_perception_node" not in result["pnp"]
+            assert (tmp_path / "work" / "ground_truth_track.npz").exists()
+        else:
+            assert "track_perception_node" in result["pnp"]
+
+    run_od_judged(tmp_path, capsys, backend, domain, OD_TOOLING, extra=which_backend)
 
 
 @pytest.mark.xfail(
@@ -159,4 +190,4 @@ def test_od_with_a_0_15_box_is_lapped(tmp_path, capsys, backend, domain):
 )
 @pytest.mark.parametrize("backend, domain", [("geometric", 88), ("oracle", 89)])
 def test_od_as_registered_is_lapped(tmp_path, capsys, backend, domain):
-    check(run_od(tmp_path, domain, backend, OD_REGISTERED), backend, capsys)
+    run_od_judged(tmp_path, capsys, backend, domain, OD_REGISTERED)

@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -33,6 +34,7 @@
 #include "racer_planner/freespace_field.hpp"
 #include "racer_planner/gate_predictor.hpp"
 #include "racer_planner/lap_profile.hpp"
+#include "racer_planner/last_layer_adaptation.hpp"
 #include "racer_planner/local_track.hpp"
 #include "racer_planner/mppi.hpp"
 #include "racer_planner/planner_logic.hpp"
@@ -53,7 +55,10 @@ struct PlannerConfig {
   DrivabilityParams drivability;
   TrackConsistencyParams consistency;  // the one-frame track bridge (track_consistency.hpp)
   SpeedAdaptationParams adaptation;    // online speed correction (speed_adaptation.hpp), off
-  int max_samples = 768;               // solver capacity, also the budget's upper bound
+  // Between-lap last-layer adaptation (last_layer_adaptation.hpp, PLAN_PNP2 P7), off. Needs a
+  // contract 1 bundle with a residual: without one it stays disabled (the node refuses first).
+  LastLayerParams last_layer;
+  int max_samples = 768;  // solver capacity, also the budget's upper bound
   double tick_s = 0.02;
 };
 
@@ -247,7 +252,22 @@ class Planner {
   // Online speed adaptation (speed_adaptation.hpp). The status is solve thread only; a reset may
   // be requested from any thread and takes effect at the next solve.
   SpeedAdaptationStatus adaptation_status() const { return adapt_.status(); }
-  void request_adaptation_reset() { adapt_reset_.store(true, std::memory_order_relaxed); }
+  void request_adaptation_reset() {
+    adapt_reset_.store(true, std::memory_order_relaxed);
+    ll_reset_.store(true, std::memory_order_relaxed);
+  }
+  // Between-lap last-layer adaptation (last_layer_adaptation.hpp). A lap boundary may be reported
+  // from any thread and is taken at the next solve (two before one solve: an unclean one wins).
+  // The lap status is published by the solve; last_layer_laps() counts them (any thread) and
+  // last_layer_status() copies the newest (any thread).
+  void report_lap_boundary(std::uint32_t lap_index, bool clean);
+  bool last_layer_enabled() const { return ll_ != nullptr && ll_->enabled(); }
+  std::uint64_t last_layer_laps() const { return ll_laps_.load(std::memory_order_acquire); }
+  LastLayerLapStatus last_layer_status(std::vector<double>* applied = nullptr) {
+    std::lock_guard<std::mutex> lock(ll_mu_);
+    if (applied != nullptr) *applied = ll_applied_pub_;
+    return ll_status_pub_;
+  }
   // Track frames bridged so far (track_consistency.hpp); any thread.
   std::uint32_t bridged_track_frames() const {
     return bridged_frames_.load(std::memory_order_relaxed);
@@ -268,6 +288,8 @@ class Planner {
   TickOutput publish_impl(const PublishInput& in);
   void advance_model(const Command& published, int steps, const Command& before);
   void adapt_speed(const TickInput& in, bool odom_fresh, double delta, const Control& acting);
+  void adapt_last_layer(const TickInput& in, bool odom_fresh, double delta, const Control& acting);
+  void apply_last_layer();
   void apply_gated(const PublishInput& in, double now);
   void store_snapshot(const PlanSnapshot& s);
   static bool is_moving_state(PlannerState s) {
@@ -317,6 +339,18 @@ class Planner {
   double adapt_sens_[2] = {0.0, 0.0};
   bool adapt_fwd_ = true;
   Control adapt_u_;
+  // Between-lap last-layer adaptation: the estimator (null when off), the shadow model at the
+  // control tick with the applied last layer, and the open comparison window.
+  std::unique_ptr<LastLayerAdaptation> ll_;
+  DynamicsModel model_ll_;
+  bool ll_win_ = false;
+  double ll_t0_ = 0.0;
+  double ll_v0_ = 0.0;
+  double ll_last_t_ = 0.0;
+  State ll_shadow_;
+  double ll_sens_[kLastLayerMaxRow] = {};
+  bool ll_fwd_ = true;
+  Control ll_u_;
 
   // -- publish side only --------------------------------------------------------------------
   Command last_published_;
@@ -358,6 +392,14 @@ class Planner {
   std::atomic<std::uint32_t> bunched_ticks_{0};
   std::atomic<std::uint32_t> bridged_frames_{0};
   std::atomic<bool> adapt_reset_{false};
+  std::atomic<bool> ll_reset_{false};
+  // lap boundary waiting for the solve: 0 none, 1 clean, 2 unclean; and its lap index
+  std::atomic<int> ll_lap_req_{0};
+  std::atomic<std::uint32_t> ll_lap_index_{0};
+  std::atomic<std::uint64_t> ll_laps_{0};
+  std::mutex ll_mu_;
+  LastLayerLapStatus ll_status_pub_;
+  std::vector<double> ll_applied_pub_;
 };
 
 }  // namespace racer_planner

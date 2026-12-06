@@ -407,4 +407,68 @@ void DynamicsModel::residual(double v, double delta, double speed_cmd, double st
   for (int i = 0; i < kMlpOut; ++i) out[i] = r.output_scale[i] * raw[i];
 }
 
+std::vector<double> DynamicsModel::bundle_last_layer() const {
+  std::vector<double> out;
+  if (!residual_enabled_) return out;
+  const int h = residual_hidden_;
+  const std::vector<double>& w = params_.residual.weights;
+  const int w3 = h * kMlpIn + h + h * h + h;
+  const int b3 = w3 + kMlpOut * h;
+  out.resize(static_cast<std::size_t>(kMlpOut * (h + 1)));
+  for (int i = 0; i < kMlpOut; ++i) {
+    for (int j = 0; j < h; ++j)
+      out[static_cast<std::size_t>(i * (h + 1) + j)] = w[static_cast<std::size_t>(w3 + i * h + j)];
+    out[static_cast<std::size_t>(i * (h + 1) + h)] = w[static_cast<std::size_t>(b3 + i)];
+  }
+  return out;
+}
+
+bool DynamicsModel::residual_features(double v, double delta, double speed_cmd, double steering_cmd,
+                                      double* h_out) const {
+  if (!residual_enabled_) return false;
+  const ResidualParams& r = params_.residual;
+  const int h = residual_hidden_;
+  const double in[kMlpIn] = {(v - r.input_mean[0]) / r.input_std[0],
+                             (delta - r.input_mean[1]) / r.input_std[1],
+                             (speed_cmd - r.input_mean[2]) / r.input_std[2],
+                             (steering_cmd - r.input_mean[3]) / r.input_std[3]};
+  // The bundle's layout (W1 [H,4], b1, W2 [H,H], b2), plain loops in the bundle's order.
+  const std::vector<double>& w = r.weights;
+  const int b1 = h * kMlpIn, w2 = b1 + h, b2 = w2 + h * h;
+  double h1[kMlpHidden];
+  for (int i = 0; i < h; ++i) {
+    double acc = w[static_cast<std::size_t>(b1 + i)];
+    for (int j = 0; j < kMlpIn; ++j) acc += w[static_cast<std::size_t>(i * kMlpIn + j)] * in[j];
+    h1[i] = std::tanh(acc);
+  }
+  for (int i = 0; i < h; ++i) {
+    double acc = w[static_cast<std::size_t>(b2 + i)];
+    for (int j = 0; j < h; ++j) acc += w[static_cast<std::size_t>(w2 + i * h + j)] * h1[j];
+    h_out[i] = std::tanh(acc);
+  }
+  return true;
+}
+
+bool DynamicsModel::set_residual_last_layer(const double* rows, int count) {
+  if (!residual_enabled_ || rows == nullptr) return false;
+  const int h = residual_hidden_;
+  if (count != kMlpOut * (h + 1)) return false;
+  for (int k = 0; k < count; ++k)
+    if (!std::isfinite(rows[k])) return false;
+  // W3 and b3 sit in the packed layout as they are in the bundle (pack_mlp_weights).
+  const int w3 = h * kMlpIn + h + h * h + h;
+  const int b3 = w3 + kMlpOut * h;
+  for (int i = 0; i < kMlpOut; ++i) {
+    for (int j = 0; j < h; ++j) {
+      const std::size_t k = static_cast<std::size_t>(w3 + i * h + j);
+      residual_packed_[k] = rows[i * (h + 1) + j];
+      residual_packed_f32_[k] = static_cast<float>(residual_packed_[k]);
+    }
+    const std::size_t k = static_cast<std::size_t>(b3 + i);
+    residual_packed_[k] = rows[i * (h + 1) + h];
+    residual_packed_f32_[k] = static_cast<float>(residual_packed_[k]);
+  }
+  return true;
+}
+
 }  // namespace racer_planner

@@ -47,11 +47,19 @@ Refusals (a launch that does not start is the safe outcome):
 
 Prototype switch (owner decision 29, default off):
 
-* `dynamics_adaptation` (default false): the planner's online speed correction
-  (racer_planner/speed_adaptation.hpp): a bounded bias and gain on the model's speed channel,
-  fitted at run time from /odom/wheel, status on `/pnp/dynamics/adaptation`, reset by an empty
-  message on `/pnp/dynamics/adaptation_reset`. With false the planner gets no extra parameter and
-  runs exactly as before. Independent of which `dynamics_bundle` is loaded.
+* `dynamics_adaptation` (default false), PLAN_PNP2 P7 modes `off | speed | last_layer` (`false` and
+  `true` stay accepted for off and speed):
+  - `speed` (or `true`): the planner's online speed correction (racer_planner/speed_adaptation.hpp):
+    a bias and a gain (at most 5 percent) on the model's speed channel, fitted at run time from
+    /odom/wheel, decaying toward nominal over 2 s outside its support, status on
+    `/pnp/dynamics/adaptation`, reset by an empty message on `/pnp/dynamics/adaptation_reset`.
+    Independent of which `dynamics_bundle` is loaded.
+  - `last_layer`: between-lap least squares on the residual's last layer
+    (racer_planner/last_layer_adaptation.hpp), applied at each clean `/pnp/lap/event`, back to the
+    bundle after an unclean one, inside a box around the bundle's weights, status every lap on
+    `/pnp/dynamics/last_layer`. The planner refuses it with a bundle that has no residual. The
+    bundle and its hash are unchanged (PLAN_PNP2 decision 5).
+  - `off` (or `false`): the planner gets no extra parameter and runs exactly as before.
 * `terminal_bundle` (default empty, PLAN_PNP2 P9): a learned first-lap terminal value bundle. Given,
   the planner adds the learned correction to its progress term while no lap profile is active and
   refuses the bundle on any mismatch; empty, the planner gets no extra parameter.
@@ -395,10 +403,32 @@ def parameters_for(
 ADAPTATION_PARAM = "dynamics_adaptation"
 
 
-def adaptation_parameters(enabled: bool) -> dict:
-    """Planner parameters of the online speed adaptation: none when off, so a launch without it
-    starts the planner exactly as before."""
-    return {ADAPTATION_PARAM: True} if enabled else {}
+#: PLAN_PNP2 P7: the modes, and the pre-P7 booleans they keep accepting (false: off, true: speed).
+ADAPTATION_MODES = ("off", "speed", "last_layer")
+ADAPTATION_CHOICES = [*ADAPTATION_MODES, "true", "false"]
+
+
+def adaptation_mode(value) -> str:
+    """`off`, `speed` or `last_layer` from a launch value or a bool; anything else refuses."""
+    if isinstance(value, bool):
+        return "speed" if value else "off"
+    v = str(value).strip().lower()
+    mode = {"false": "off", "true": "speed"}.get(v, v)
+    if mode not in ADAPTATION_MODES:
+        raise RuntimeError(
+            f"pnp.launch.py: {ADAPTATION_PARAM} must be one of {ADAPTATION_CHOICES}, got {value!r}"
+        )
+    return mode
+
+
+def adaptation_parameters(value) -> dict:
+    """Planner parameters of the dynamics adaptation: none when off, so a launch without it
+    starts the planner exactly as before; speed passes `true` (the parameter the planner has taken
+    since owner decision 29), last_layer the mode string."""
+    mode = adaptation_mode(value)
+    if mode == "off":
+        return {}
+    return {ADAPTATION_PARAM: True} if mode == "speed" else {ADAPTATION_PARAM: mode}
 
 
 TERMINAL_BUNDLE_ARG = "terminal_bundle"
@@ -1179,7 +1209,7 @@ def _make_actions(context: LaunchContext) -> list:
         _bool(arg("laser_yaw_from_vehicle_params"), "laser_yaw_from_vehicle_params"),
     )
     adaptation = LaunchConfiguration(ADAPTATION_PARAM, default="false").perform(context).strip()
-    planner_params.update(adaptation_parameters(_bool(adaptation, ADAPTATION_PARAM)))
+    planner_params.update(adaptation_parameters(adaptation))
     terminal = LaunchConfiguration(TERMINAL_BUNDLE_ARG, default="").perform(context).strip()
     planner_params.update(terminal_parameters(terminal))
     fast_mlp = LaunchConfiguration(FAST_MLP_PARAM, default="false").perform(context).strip()
@@ -1665,10 +1695,12 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 ADAPTATION_PARAM,
                 default_value=_ProfileDefault("dynamics_adaptation", "false"),
-                choices=["true", "false"],
+                choices=ADAPTATION_CHOICES,
                 description=(
-                    "PROTOTYPE: online bias and gain correction of the dynamics model's speed "
-                    "channel from the wheel speed (default off: the planner is unchanged)."
+                    "PLAN_PNP2 P7 dynamics adaptation: off (default; false: the planner is "
+                    "unchanged) | speed (true): online bias and gain of the model's speed channel "
+                    "from the wheel speed | last_layer: between-lap least squares on the "
+                    "residual's last layer, applied at clean laps, inside a box, logged per lap."
                 ),
             ),
             DeclareLaunchArgument(

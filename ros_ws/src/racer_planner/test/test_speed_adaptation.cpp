@@ -80,12 +80,61 @@ TEST(SpeedAdaptation, StartsAtZero) {
 }
 
 TEST(SpeedAdaptation, ConvergesOnAKnownPlant) {
-  SpeedAdaptation a(on());
+  SpeedAdaptationParams wide = on();
+  wide.gain_max = 0.3;  // the pre-P7 limit, to test the estimator itself
+  SpeedAdaptation a(wide);
   feed(&a, -0.2, 0.15, 2000, 0.01, 1);
   EXPECT_NEAR(a.correction().bias_mps2, -0.2, 0.02);
   EXPECT_NEAR(a.correction().gain, 0.15, 0.03);
   EXPECT_FALSE(a.status().at_limit);
   EXPECT_EQ(a.status().updates, 2000u);
+}
+
+// PLAN_PNP2 P7: the gain is bounded to +-5 percent by default.
+TEST(SpeedAdaptation, GainIsBoundedToFivePercentByDefault) {
+  EXPECT_EQ(SpeedAdaptationParams{}.gain_max, 0.05);
+  SpeedAdaptation a(on());
+  feed(&a, 0.0, 0.15, 500, 0.0, 11);
+  EXPECT_DOUBLE_EQ(a.correction().gain, 0.05);
+  EXPECT_TRUE(a.status().at_limit);
+}
+
+// PLAN_PNP2 P7: outside the support (not driving forward, or under min_speed_mps) the correction
+// decays toward nominal with a 2 s time constant per window; an outlier or a bad window length is
+// not outside the support and leaves it alone.
+TEST(SpeedAdaptation, OutsideTheSupportTheCorrectionDecaysTowardNominal) {
+  SpeedAdaptation a(on());
+  feed(&a, -0.3, 0.04, 300, 0.0, 12);
+  const SpeedCorrection c0 = a.correction();
+  ASSERT_NE(c0.bias_mps2, 0.0);
+  ASSERT_NE(c0.gain, 0.0);
+  const double f = std::exp(-0.5 / 2.0);
+  EXPECT_FALSE(a.update(0.5, 0.1, 0.02, 1.0, 0.5, false));
+  EXPECT_NEAR(a.correction().bias_mps2, c0.bias_mps2 * f, 1e-15);
+  EXPECT_NEAR(a.correction().gain, c0.gain * f, 1e-15);
+  EXPECT_FALSE(a.update(0.5, 0.1, 0.02, 0.1, 0.5, true));
+  EXPECT_NEAR(a.correction().bias_mps2, c0.bias_mps2 * f * f, 1e-15);
+  EXPECT_EQ(a.status().decayed, 2u);
+  for (int i = 0; i < 40; ++i) a.update(0.5, 0.1, 0.02, 0.0, 0.5, true);
+  EXPECT_LT(std::fabs(a.correction().bias_mps2), 1e-4 * std::fabs(c0.bias_mps2));
+  EXPECT_LT(std::fabs(a.correction().gain), 1e-4 * std::fabs(c0.gain));
+
+  SpeedAdaptation b(on());
+  feed(&b, -0.3, 0.04, 300, 0.0, 12);
+  const SpeedCorrection c1 = b.correction();
+  EXPECT_FALSE(b.update(0.5, 0.1, 3.0, 1.0, 0.5, true));   // outlier
+  EXPECT_FALSE(b.update(0.5, 0.1, 0.0, 1.0, 0.01, true));  // window too short
+  EXPECT_EQ(b.correction().bias_mps2, c1.bias_mps2);
+  EXPECT_EQ(b.correction().gain, c1.gain);
+  EXPECT_EQ(b.status().decayed, 0u);
+
+  SpeedAdaptationParams p = on();
+  p.decay_tau_s = 0.0;
+  SpeedAdaptation c(p);
+  feed(&c, -0.3, 0.04, 300, 0.0, 12);
+  const SpeedCorrection c2 = c.correction();
+  c.update(0.5, 0.1, 0.02, 1.0, 0.5, false);
+  EXPECT_EQ(c.correction().bias_mps2, c2.bias_mps2);
 }
 
 TEST(SpeedAdaptation, ExactPlantIsLeftAlone) {
@@ -237,7 +286,9 @@ TEST(SpeedCorrectionInModel, WindowedEstimateFindsTheStepParameters) {
   DynamicsModel corrected(nominal(), synthetic(), tick);
   DynamicsModel plant(nominal(), synthetic(), tick);
   plant.set_speed_correction(SpeedCorrection{-0.1, -0.2});
-  SpeedAdaptation a(on());
+  SpeedAdaptationParams wide = on();
+  wide.gain_max = 0.3;  // the pre-P7 limit, to test the windowed estimate itself
+  SpeedAdaptation a(wide);
   State car{0.0, 0.0, 0.0, 0.6, 0.0};
   State shadow = car;
   double sens[2] = {0.0, 0.0};

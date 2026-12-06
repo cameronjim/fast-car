@@ -301,6 +301,9 @@ struct SimResult {
   int ticks_recovering = 0;
   double max_solve_s = 0.0;
   SpeedAdaptationStatus adaptation;  // the planner's online speed adaptation at the end
+  // The last-layer adaptation's status at each lap boundary (lap_length_m > 0), with the lap time.
+  std::vector<LastLayerLapStatus> last_layer_laps;
+  std::vector<double> lap_times_s;
 };
 
 enum class TrackMode {
@@ -321,7 +324,10 @@ struct SimSetup {
   PlannerConfig config;
   double start_x = 0.0, start_y = 0.0, start_yaw = 0.0;
   double max_time_s = 60.0;
-  double plant_speed_lag_factor = 1.1;  // the simulated car is 10 percent slower to respond
+  double plant_speed_lag_factor = 1.1;   // the simulated car is 10 percent slower to respond
+  double plant_speed_gain_factor = 1.0;  // steady state speed per command, relative to the model
+  // Above 0: a clean lap boundary is reported to the planner every lap_length_m of progress.
+  double lap_length_m = 0.0;
   double scan_noise_m = 0.02;
   double scan_dropout = 0.03;
   double sensor_latency_s = 0.1;
@@ -338,6 +344,7 @@ inline SimResult run_closed_loop(const SimSetup& setup) {
 
   DynamicsParams plant_params = setup.planner_dynamics;
   plant_params.nominal.speed_tau_s *= setup.plant_speed_lag_factor;
+  plant_params.nominal.speed_gain *= setup.plant_speed_gain_factor;
   plant_params.nominal.steer_tau_s += setup.plant_extra_steer_tau_s;
   plant_params.nominal.speed_deadband_mps =
       std::max(plant_params.nominal.speed_deadband_mps, setup.plant_dead_zone_mps);
@@ -399,6 +406,8 @@ inline SimResult run_closed_loop(const SimSetup& setup) {
   };
   const double s_start = 0.02 * static_cast<double>(nearest_index(car.x, car.y));
   double progress = 0.0, last_s = s_start;
+  double lap_start_s = 0.0;
+  bool pending_lap_status = false;
 
   const int total_ticks = static_cast<int>(setup.max_time_s / tick);
   const int ticks_per_scan = static_cast<int>(std::lround(0.1 / tick));
@@ -534,6 +543,17 @@ inline SimResult run_closed_loop(const SimSetup& setup) {
     }
     progress += ds;
     last_s = s_now;
+    if (setup.lap_length_m > 0.0 &&
+        progress >= setup.lap_length_m * static_cast<double>(run.lap_times_s.size() + 1)) {
+      run.lap_times_s.push_back(t + tick - lap_start_s);
+      lap_start_s = t + tick;
+      planner.report_lap_boundary(static_cast<std::uint32_t>(run.lap_times_s.size()), true);
+      pending_lap_status = true;
+    }
+    if (pending_lap_status && planner.last_layer_laps() >= run.lap_times_s.size()) {
+      run.last_layer_laps.push_back(planner.last_layer_status());
+      pending_lap_status = false;
+    }
     if (setup.done && setup.done(car.x, car.y, progress)) {
       run.finished = true;
       break;

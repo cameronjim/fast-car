@@ -7,6 +7,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <random>
 
 #include "sim_world.hpp"
 #include "test_support.hpp"
@@ -131,6 +132,58 @@ TEST(PlannerClosedLoop, StadiumTwoLapsWithSpeedAdaptationOnASlowPlant) {
       EXPECT_EQ(r.adaptation.updates, 0u);
       EXPECT_EQ(r.adaptation.gain, 0.0);
     }
+  }
+}
+
+// Between-lap last-layer adaptation (PLAN_PNP2 P7, dynamics_adaptation last_layer): on a plant
+// whose steady state speed is 10 percent under the planner's model (residual included), four
+// stadium laps are as good as with it off; every lap boundary reports, the applied last layer
+// stays inside its box, row 1 (yaw) is never touched, and the estimate is applied at clean laps.
+TEST(PlannerClosedLoop, StadiumLapsWithLastLayerAdaptationOnASlowerPlant) {
+  const World w = stadium();
+  DynamicsParams dyn = test::plain_dynamics();
+  dyn.residual.enabled = true;
+  dyn.residual.hidden = 8;
+  dyn.residual.input_mean = {0.4, 0.0, 0.4, 0.0};
+  dyn.residual.input_std = {0.3, 0.3, 0.3, 0.3};
+  dyn.residual.output_scale = {0.3, 0.02};
+  std::mt19937 rng(7);
+  std::normal_distribution<double> g(0.0, 0.3);
+  dyn.residual.weights.resize(static_cast<std::size_t>(mlp_weight_count(8)));
+  for (double& x : dyn.residual.weights) x = g(rng);
+  for (bool adapt : {false, true}) {
+    SimSetup s = base_setup(w);
+    s.planner_dynamics = dyn;
+    s.start_x = 1.0;
+    s.max_time_s = 120.0;
+    s.plant_speed_gain_factor = 0.9;
+    s.lap_length_m = w.perimeter;
+    s.config.last_layer.enabled = adapt;
+    const double laps = 4.0 * w.perimeter;
+    s.done = [laps](double, double, double progress) { return progress >= laps; };
+    const SimResult r = run_closed_loop(s);
+    report(adapt ? "stadium, 0.9 speed gain, last layer on" : "stadium, 0.9 speed gain, off", r);
+    expect_good_run(r);
+    ASSERT_GE(r.lap_times_s.size(), 3u);
+    for (std::size_t i = 0; i < r.lap_times_s.size(); ++i)
+      std::cout << "[closed loop]   lap " << i + 1 << " " << r.lap_times_s[i] << " s\n";
+    if (!adapt) {
+      EXPECT_TRUE(r.last_layer_laps.empty());
+      continue;
+    }
+    ASSERT_GE(r.last_layer_laps.size(), 3u);
+    for (const LastLayerLapStatus& st : r.last_layer_laps) {
+      std::cout << "[closed loop]   last layer lap " << st.lap_index << ": applied " << st.applied
+                << ", windows " << st.windows_used << " (" << st.windows_skipped
+                << " skipped), innovation rms " << st.innovation_rms_mps << " mean "
+                << st.innovation_mean_mps << ", drift " << st.drift_max_box << " of the box\n";
+      EXPECT_TRUE(st.enabled);
+      EXPECT_TRUE(st.applied);  // every lap here is clean
+      EXPECT_GT(st.windows_used, 5u);
+      EXPECT_TRUE(std::isfinite(st.innovation_rms_mps));
+      EXPECT_LE(st.drift_max_box, 1.0);
+    }
+    EXPECT_GT(r.last_layer_laps.back().drift_rms, 0.0);  // the wheel speed moved row 0
   }
 }
 

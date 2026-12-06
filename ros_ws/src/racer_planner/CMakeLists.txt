@@ -38,6 +38,7 @@ find_package(yaml-cpp REQUIRED)
 add_library(racer_planner_core
   src/dynamics_model.cpp
   src/speed_adaptation.cpp
+  src/last_layer_adaptation.cpp
   src/sha256.cpp
   src/bundle_loader.cpp
   src/local_track.cpp
@@ -114,6 +115,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_racer_planner_core
     test/test_dynamics_model.cpp
     test/test_speed_adaptation.cpp
+    test/test_last_layer_adaptation.cpp
     test/test_sha256.cpp
     test/test_bundle_loader.cpp
     test/test_local_track.cpp
@@ -216,6 +218,7 @@ if(BUILD_TESTING)
   foreach(t test_planner_node_launch test_planner_node_silence_launch test_planner_node_refusal_launch
                  test_planner_node_start_gate_launch test_planner_node_shutdown_launch
                  test_planner_node_params_file_launch test_planner_node_adaptation_launch
+                 test_planner_node_last_layer_launch
                  test_planner_node_fast_mlp_launch test_planner_node_float32_mlp_launch)
     add_launch_test(test/${t}.py TARGET ${t} TIMEOUT 180)
   endforeach()

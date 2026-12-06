@@ -57,7 +57,8 @@ Planner::Planner(const PlannerConfig& config, const DynamicsParams& dynamics,
                               std::lround(dynamics.nominal.command_delay_s / config.tick_s))))),
       adapt_(config.adaptation),
       model_adapt_(dynamics, geometry, config.tick_s),
-      model_adapt_raw_(dynamics, geometry, config.tick_s) {
+      model_adapt_raw_(dynamics, geometry, config.tick_s),
+      model_ll_(dynamics, geometry, config.tick_s) {
   if (horizon_ > kMaxPlanSteps) {
     throw std::invalid_argument("racer_planner: horizon_steps above kMaxPlanSteps");
   }
@@ -75,6 +76,108 @@ Planner::Planner(const PlannerConfig& config, const DynamicsParams& dynamics,
   start_slew_ = slew_;
   start_slew_.fraction = std::min(cfg_.logic.start_steer_fraction, slew_.fraction);
   reverse_limit_mps_ = std::max(cfg_.recovery.recover_speed_mps, cfg_.mppi.speed_floor_mps);
+  // Last-layer adaptation: only on a contract 1 bundle with a residual (the node refuses the
+  // switch on any other bundle before it gets here). Until a clean lap the override is the
+  // bundle's own last layer, so the step is the bundle's bit for bit.
+  if (cfg_.last_layer.enabled && model_ll_.has_residual() && !model_ll_.has_ground_motion()) {
+    ll_ = std::make_unique<LastLayerAdaptation>(cfg_.last_layer, model_ll_.bundle_last_layer());
+    ll_applied_pub_ = ll_->applied();
+    ll_status_pub_.enabled = ll_->enabled();
+  }
+}
+
+void Planner::report_lap_boundary(std::uint32_t lap_index, bool clean) {
+  ll_lap_index_.store(lap_index, std::memory_order_relaxed);
+  // an unclean report is never overwritten by a clean one before the solve takes it
+  int expected = 0;
+  if (!ll_lap_req_.compare_exchange_strong(expected, clean ? 1 : 2, std::memory_order_acq_rel) &&
+      !clean) {
+    ll_lap_req_.store(2, std::memory_order_release);
+  }
+}
+
+void Planner::apply_last_layer() {
+  const std::vector<double>& rows = ll_->applied();
+  const int count = static_cast<int>(rows.size());
+  solver_.set_residual_last_layer(rows.data(), count);
+  model_roll_.set_residual_last_layer(rows.data(), count);
+  model_ll_.set_residual_last_layer(rows.data(), count);
+}
+
+void Planner::adapt_last_layer(const TickInput& in, bool odom_fresh, double delta,
+                               const Control& acting) {
+  const bool reset = ll_reset_.exchange(false, std::memory_order_relaxed);
+  const int lap = ll_lap_req_.exchange(0, std::memory_order_acq_rel);
+  if (reset || lap != 0) {
+    if (reset) ll_->reset();
+    if (lap != 0) {
+      const LastLayerLapStatus st =
+          ll_->lap_end(ll_lap_index_.load(std::memory_order_relaxed), lap == 1);
+      {
+        std::lock_guard<std::mutex> lock(ll_mu_);
+        ll_status_pub_ = st;
+        ll_applied_pub_ = ll_->applied();  // same size: no allocation
+      }
+      ll_laps_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    apply_last_layer();
+    ll_win_ = false;  // a window never straddles two different last layers
+  }
+  if (!odom_fresh) {
+    ll_win_ = false;
+    return;
+  }
+  if (ll_win_ && !(in.odom_stamp_s > ll_last_t_)) return;
+  const double v = in.wheel_speed_mps;
+  const int m = ll_->row_size();
+  if (ll_win_) {
+    // Advance the shadow (applied last layer) over the samples since the last one under the
+    // command that acted, with S <- dF/dv * S + output_scale_0 * dt * [h2; 1].
+    const double tick = model_ll_.dt();
+    const int n =
+        std::clamp(static_cast<int>(std::lround((in.odom_stamp_s - ll_last_t_) / tick)), 1, 10);
+    const NominalParams& nom = model_ll_.params().nominal;
+    const double target = std::fabs(ll_u_.speed_cmd) < nom.speed_deadband_mps
+                              ? 0.0
+                              : nom.speed_gain * ll_u_.speed_cmd;
+    const double g = model_ll_.params().residual.output_scale[0] * tick;
+    constexpr double kEps = 1e-4;
+    double h[kMlpHidden];
+    for (int i = 0; i < n; ++i) {
+      const State next = model_ll_.step(ll_shadow_, ll_u_);
+      State bumped = ll_shadow_;
+      bumped.v += kEps;
+      const double f_v = (model_ll_.step(bumped, ll_u_).v - next.v) / kEps;
+      // max(0, v) stops the speed: no sensitivity through a clamped step
+      const bool live = next.v > 0.0;
+      model_ll_.residual_features(ll_shadow_.v, ll_shadow_.delta, ll_u_.speed_cmd,
+                                  ll_u_.steering_cmd, h);
+      for (int j = 0; j < m; ++j) {
+        const double feat = j < m - 1 ? h[j] : 1.0;
+        ll_sens_[j] = live ? f_v * ll_sens_[j] + g * feat : 0.0;
+      }
+      ll_shadow_ = next;
+    }
+    ll_fwd_ = ll_fwd_ && ll_u_.speed_cmd > 0.0 && target > 0.0;
+    ll_u_ = acting;
+    ll_last_t_ = in.odom_stamp_s;
+    const double span = in.odom_stamp_s - ll_t0_;
+    if (span >= ll_->params().window_s - 1e-9) {
+      ll_->update(ll_sens_, v - ll_shadow_.v, ll_v0_, span, ll_fwd_);
+      ll_win_ = false;
+    }
+  }
+  if (!ll_win_) {
+    ll_win_ = true;
+    ll_t0_ = ll_last_t_ = in.odom_stamp_s;
+    ll_v0_ = v;
+    ll_shadow_ = State{};
+    ll_shadow_.v = v;
+    ll_shadow_.delta = delta;
+    for (int j = 0; j < m; ++j) ll_sens_[j] = 0.0;
+    ll_fwd_ = true;
+    ll_u_ = acting;
+  }
 }
 
 TickOutput Planner::tick(const TickInput& in) {
@@ -246,6 +349,7 @@ SolveReport Planner::solve_impl(const TickInput& in) {
   ego_.push(now, odom_fresh ? in.wheel_speed_mps : est.v, est.delta, acting_now.speed_cmd,
             acting_now.steering_cmd);
   if (cfg_.adaptation.enabled) adapt_speed(in, odom_fresh, est.delta, acting_now);
+  if (ll_ != nullptr && ll_->enabled()) adapt_last_layer(in, odom_fresh, est.delta, acting_now);
 
   // The one-frame bridge (track_consistency.hpp): a new track frame that jumps and narrows against
   // the last accepted one is replaced by that accepted track for its lifetime, at most one frame

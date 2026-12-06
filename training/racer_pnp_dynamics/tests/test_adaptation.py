@@ -30,8 +30,11 @@ def test_disabled_does_nothing() -> None:
     assert est.correction() == (0.0, 0.0)
 
 
+WIDE = ad.AdaptationParams(gain_max=0.3)  # the pre-P7 gain limit, to test the estimator itself
+
+
 def test_converges_on_a_known_plant() -> None:
-    est = ad.SpeedAdaptation()
+    est = ad.SpeedAdaptation(WIDE)
     feed(est, -0.2, 0.15, 2000, 0.01, 1)
     b, g = est.correction()
     assert b == pytest.approx(-0.2, abs=0.02) and g == pytest.approx(0.15, abs=0.03)
@@ -44,6 +47,42 @@ def test_hard_limits_hold() -> None:
     est = ad.SpeedAdaptation()
     feed(est, 0.0, -0.8, 500)
     assert est.correction()[1] == -est.p.gain_max
+
+
+def test_gain_is_bounded_to_five_percent_by_default() -> None:
+    assert ad.AdaptationParams().gain_max == 0.05
+    est = ad.SpeedAdaptation()
+    feed(est, 0.0, 0.15, 500)
+    assert est.correction()[1] == pytest.approx(0.05, abs=0.0) and est.at_limit
+
+
+def test_outside_the_support_the_correction_decays_toward_nominal() -> None:
+    est = ad.SpeedAdaptation()
+    feed(est, -0.3, 0.04, 300)
+    b0, g0 = est.correction()
+    assert b0 != 0.0 and g0 != 0.0
+    f = math.exp(-0.5 / 2.0)
+    assert not est.update(0.5, 0.1, 0.02, 1.0, 0.5, False)  # not driving forward
+    assert est.correction() == pytest.approx((b0 * f, g0 * f), abs=1e-15)
+    assert not est.update(0.5, 0.1, 0.02, 0.1, 0.5, True)  # under min_speed_mps
+    assert est.correction() == pytest.approx((b0 * f * f, g0 * f * f), abs=1e-15)
+    assert est.decayed == 2
+    for _ in range(40):  # 20 s outside the support: back at nominal for any purpose
+        est.update(0.5, 0.1, 0.02, 0.0, 0.5, True)
+    assert max(abs(x) for x in est.correction()) < 1e-4 * abs(b0)
+    # an outlier or a bad window length is not outside the support: no decay
+    est = ad.SpeedAdaptation()
+    feed(est, -0.3, 0.04, 300)
+    before = est.correction()
+    assert not est.update(0.5, 0.1, 3.0, 1.0, 0.5, True)
+    assert not est.update(0.5, 0.1, 0.0, 1.0, 0.01, True)
+    assert est.correction() == before and est.decayed == 0
+    # decay_tau_s <= 0: none
+    est = ad.SpeedAdaptation(ad.AdaptationParams(decay_tau_s=0.0))
+    feed(est, -0.3, 0.04, 300)
+    before = est.correction()
+    est.update(0.5, 0.1, 0.02, 1.0, 0.5, False)
+    assert est.correction() == before
 
 
 def test_reset_and_bad_samples_zero_it() -> None:
@@ -128,12 +167,12 @@ def test_replay_learns_a_slow_plant_causally(toy_vehicle, toy_nominal) -> None:
         s = np.array([0.0, 0.0, 0.0, v[i - 1], 0.0])
         dv = step(s, cmds[i - 1], toy_nominal, toy_vehicle, None, dt)[3] - v[i - 1]
         v[i] = v[i - 1] + 0.8 * dv - 0.1 * dt
-    corr = ad.run_corrections(t, v, cmds, toy_nominal, toy_vehicle, None)
+    corr = ad.run_corrections(t, v, cmds, toy_nominal, toy_vehicle, None, WIDE)
     assert corr[0].tolist() == [0.0, 0.0]  # nothing learned before the first window closes
     assert corr[-1, 0] == pytest.approx(-0.1, abs=0.02)
     assert corr[-1, 1] == pytest.approx(-0.2, abs=0.03)
     v_gap = v.copy()
     v_gap[100] = np.nan  # a gap in the odometry drops the open window, it does not reset
-    corr_gap = ad.run_corrections(t, v_gap, cmds, toy_nominal, toy_vehicle, None)
+    corr_gap = ad.run_corrections(t, v_gap, cmds, toy_nominal, toy_vehicle, None, WIDE)
     assert np.all(np.isfinite(corr_gap))
     assert corr_gap[-1, 1] == pytest.approx(corr[-1, 1], abs=0.02)

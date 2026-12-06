@@ -33,12 +33,15 @@ class AdaptationParams:
     variance_max: float = 1.0
     error_sigma_mps: float = 0.05  # the window error a sample is normalised by
     bias_max_mps2: float = 0.5
-    gain_max: float = 0.3
+    gain_max: float = 0.05  # PLAN_PNP2 P7: +-5%
     min_speed_mps: float = 0.3
     min_dt_s: float = 0.05
     max_dt_s: float = 2.0
     window_s: float = 0.5
     innovation_max_mps2: float = 4.0
+    # outside the support (not driving forward, or under min_speed_mps at the window start) the
+    # correction decays toward zero with this time constant per window length; <= 0: no decay
+    decay_tau_s: float = 2.0
 
 
 class SpeedAdaptation:
@@ -64,8 +67,10 @@ class SpeedAdaptation:
             error_sigma_mps=params.error_sigma_mps
             if math.isfinite(params.error_sigma_mps) and params.error_sigma_mps > 0
             else 0.05,
+            decay_tau_s=params.decay_tau_s if math.isfinite(params.decay_tau_s) else 2.0,
         )
         self.resets = 0
+        self.decayed = 0
         self.skipped = 0
         self.reset()
         self.resets = 0
@@ -95,10 +100,15 @@ class SpeedAdaptation:
             self.skipped += 1
             self.reset()
             return False
+        if not forward or v_start < p.min_speed_mps:
+            # outside the support: decay toward nominal by the window's length (PLAN_PNP2 P7)
+            self.skipped += 1
+            if p.decay_tau_s > 0.0 and span_s > 0.0 and np.any(self.theta != 0.0):
+                self.theta = self.theta * math.exp(-min(span_s, p.max_dt_s) / p.decay_tau_s)
+                self.decayed += 1
+            return False
         if (
-            not forward
-            or v_start < p.min_speed_mps
-            or span_s < p.min_dt_s
+            span_s < p.min_dt_s
             or span_s > p.max_dt_s
             or abs(error_mps) > p.innovation_max_mps2 * span_s
         ):

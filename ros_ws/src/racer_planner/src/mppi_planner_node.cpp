@@ -12,10 +12,24 @@
 //                          state, so safety_node's watchdog only fires when this node dies.
 //   -> /pnp/planner/status PlannerStatus, reliable, keep last 50, every tick.
 //   -> /pnp/plan           nav_msgs/Path in base_link, reliable, keep last 5, every fifth solve.
+//   dynamics_adaptation: off (or false, the default) | speed (or true) | last_layer
+//                          (PLAN_PNP2 P7). Any other value refuses at startup (ParameterInvalid);
+//                          last_layer with a bundle that has no contract 1 residual refuses too
+//                          (AdaptationRefused). The bundle, its hash and the loader are unchanged.
 //   -> /pnp/dynamics/adaptation  std_msgs/Float64MultiArray, every fifth solve, ONLY with
-//                          dynamics_adaptation true: [enabled, bias_mps2, gain, updates, skipped,
+//                          dynamics_adaptation speed: [enabled, bias_mps2, gain, updates, skipped,
 //                          resets, at_limit, last_error_mps2] (speed_adaptation.hpp).
-//   /pnp/dynamics/adaptation_reset  std_msgs/Empty: zero the adaptation at the next solve.
+//   -> /pnp/dynamics/last_layer  std_msgs/Float64MultiArray, reliable, keep last 50, once at the
+//                          first solve and once per lap boundary, ONLY with dynamics_adaptation
+//                          last_layer (last_layer_adaptation.hpp): [2 (the mode), lap_index, clean,
+//                          applied, windows_used, windows_skipped, innovation_rms_mps,
+//                          innovation_mean_mps, drift_max_box, drift_rms, at_box, laps, resets,
+//                          row_size (H + 1), then the 2 * (H + 1) applied last layer numbers, row 0
+//                          (dv_dt) then row 1 (yaw rate, always the bundle's)].
+//   /pnp/lap/event         racer_pnp_msgs/LapEvent, reliable, ONLY with last_layer: each one is a
+//                          lap boundary (clean applies the estimate, unclean puts the bundle back).
+//   /pnp/dynamics/adaptation_reset  std_msgs/Empty: back to nominal (speed) or to the bundle
+//                          (last_layer) at the next solve.
 //
 // NEVER /drive: racer_safety/safety_node is the sole publisher of /drive (CLAUDE.md invariant 1).
 //
@@ -38,6 +52,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -46,6 +61,7 @@
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <racer_pnp_msgs/msg/lap_event.hpp>
 #include <racer_pnp_msgs/msg/lap_guidance.hpp>
 #include <racer_pnp_msgs/msg/local_track.hpp>
 #include <racer_pnp_msgs/msg/planner_status.hpp>
@@ -479,17 +495,28 @@ class MppiPlannerNode : public rclcpp::Node {
         declare_int("solve_restore_count", cfg.budget.restore_count, 1, 500,
                     "This many solves under solve_restore_under_ms in the window restore the "
                     "sample count by a quarter."));
+    const std::string adaptation_mode = declare_adaptation_mode();
     SpeedAdaptationParams& ad = cfg.adaptation;
-    ad.enabled = declare_bool(
-        "dynamics_adaptation", false,
-        "PROTOTYPE (owner decision 29): online bias and gain correction of the model's speed "
-        "channel from the wheel speed (speed_adaptation.hpp). false: the model is the bundle's.");
+    ad.enabled = adaptation_mode == "speed";
     ad.forgetting = declare_double("adaptation_forgetting", ad.forgetting, 0.9, 1.0,
-                                   "Recursive least squares forgetting factor per update.");
+                                   "Recursive least squares forgetting factor per window (speed "
+                                   "and last_layer).");
     ad.bias_max_mps2 = declare_double("adaptation_bias_max_mps2", ad.bias_max_mps2, 0.0, 1.0,
                                       "Hard limit of |bias| of the speed correction (m/s^2).");
-    ad.gain_max = declare_double("adaptation_gain_max", ad.gain_max, 0.0, 0.5,
-                                 "Hard limit of |gain| of the speed correction.");
+    ad.gain_max = declare_double("adaptation_gain_max", ad.gain_max, 0.0, 0.05,
+                                 "Hard limit of |gain| of the speed correction (PLAN_PNP2 P7: at "
+                                 "most 5 percent).");
+    ad.decay_tau_s = declare_double("adaptation_decay_tau_s", ad.decay_tau_s, 0.0, 10.0,
+                                    "Outside its support the speed correction decays toward "
+                                    "nominal with this time constant (s); 0: no decay.");
+    LastLayerParams& ll = cfg.last_layer;
+    ll.enabled = adaptation_mode == "last_layer";
+    ll.forgetting = ad.forgetting;
+    ll.box_fraction = declare_double("adaptation_box_fraction", ll.box_fraction, 0.0, 0.2,
+                                     "last_layer: each weight stays within max(fraction * |bundle "
+                                     "weight|, adaptation_box_abs) of the bundle's.");
+    ll.box_abs = declare_double("adaptation_box_abs", ll.box_abs, 0.0, 0.05,
+                                "last_layer: the least half width of the box around each weight.");
     const bool fast_mlp = declare_bool(
         "dynamics_fast_mlp", false,
         "true: evaluate the bundle's learned MLP (residual or ground block) with the vectorised "
@@ -528,6 +555,13 @@ class MppiPlannerNode : public rclcpp::Node {
     }
     gate_cfg_ = *gate_cfg;
     gate_cfg_.geometry.lidar_mount_yaw_rad = laser_yaw_rad_;
+    if (adaptation_mode.empty()) {
+      const std::string m =
+          "ParameterInvalid: dynamics_adaptation must be off, speed or last_layer (false and true "
+          "are accepted for off and speed)";
+      RCLCPP_FATAL(get_logger(), "%s", m.c_str());
+      throw std::runtime_error(m);
+    }
     if (bundle_dir.empty()) {
       const std::string m = "ManifestMissing: parameter dynamics_bundle is empty";
       RCLCPP_FATAL(get_logger(), "%s", m.c_str());
@@ -587,6 +621,17 @@ class MppiPlannerNode : public rclcpp::Node {
                 fast_mlp ? "fast" : "exact", float32_mlp ? " float32" : "");
     for (const auto& p : loaded.bundle->payload) {
       RCLCPP_INFO(get_logger(), "  payload %s sha256 %s", p.file.c_str(), p.sha256.c_str());
+    }
+    if (cfg.last_layer.enabled &&
+        (loaded.bundle->params.step_contract != 1 || !loaded.bundle->params.residual.enabled)) {
+      // The override acts on the residual's last layer: a bundle without one has nothing to adapt,
+      // and running as if adapting would be a silent downgrade.
+      const std::string m =
+          "AdaptationRefused: dynamics_adaptation last_layer needs a step "
+          "contract 1 bundle with a residual; " +
+          model_id_ + " has none";
+      RCLCPP_FATAL(get_logger(), "%s", m.c_str());
+      throw std::runtime_error(m);
     }
     if (cfg.mppi.w_learned_terminal > 0.0 && terminal_dir.empty()) {
       const std::string m =
@@ -649,6 +694,32 @@ class MppiPlannerNode : public rclcpp::Node {
     status_pub_ = create_publisher<PlannerStatusMsg>("/pnp/planner/status", reliable_50);
     plan_pub_ = create_publisher<nav_msgs::msg::Path>("/pnp/plan", reliable_5);
     timing_pub_ = create_publisher<PlannerTimingMsg>("/pnp/planner/timing", reliable_50);
+    if (cfg.last_layer.enabled) {
+      // Transient local: one status per lap (and one at the first solve), so a subscriber that
+      // joins late (the app, a test) still gets the history.
+      ll_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
+          "/pnp/dynamics/last_layer",
+          rclcpp::QoS(rclcpp::KeepLast(50)).reliable().transient_local());
+      lap_event_sub_ = create_subscription<racer_pnp_msgs::msg::LapEvent>(
+          "/pnp/lap/event", reliable_50,
+          [this](const racer_pnp_msgs::msg::LapEvent::SharedPtr msg) {
+            planner_->report_lap_boundary(msg->lap_index, msg->clean);
+          },
+          command_opts);
+      adapt_reset_sub_ = create_subscription<std_msgs::msg::Empty>(
+          "/pnp/dynamics/adaptation_reset", reliable_10,
+          [this](const std_msgs::msg::Empty::SharedPtr) {
+            planner_->request_adaptation_reset();
+            RCLCPP_INFO(get_logger(), "dynamics last-layer adaptation reset requested");
+          },
+          command_opts);
+      RCLCPP_WARN(get_logger(),
+                  "dynamics_adaptation last_layer (PLAN_PNP2 P7): residual row 0 (%d weights) by "
+                  "least squares between laps, box max(%.2f |w|, %.3f) around the bundle, "
+                  "forgetting %.4f; status on /pnp/dynamics/last_layer",
+                  planner_->last_layer_enabled() ? loaded.bundle->params.residual.hidden + 1 : 0,
+                  cfg.last_layer.box_fraction, cfg.last_layer.box_abs, cfg.last_layer.forgetting);
+    }
     if (cfg.adaptation.enabled) {
       adapt_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/pnp/dynamics/adaptation",
                                                                       reliable_10);
@@ -699,6 +770,31 @@ class MppiPlannerNode : public rclcpp::Node {
     r.step = 1;
     d.integer_range = {r};
     return declare_parameter<int64_t>(name, def, d);
+  }
+  // dynamics_adaptation takes a string mode or, for the launches and params files written before
+  // PLAN_PNP2 P7, a bool (false: off, true: speed). Returns "off", "speed", "last_layer", or ""
+  // for anything else (the caller refuses).
+  std::string declare_adaptation_mode() {
+    rcl_interfaces::msg::ParameterDescriptor d;
+    d.description =
+        "off (default; false) | speed (true): PROTOTYPE online bias and gain correction of the "
+        "model's speed channel from the wheel speed (speed_adaptation.hpp) | last_layer: "
+        "between-lap least squares on the residual's last layer (last_layer_adaptation.hpp, "
+        "PLAN_PNP2 P7). off: the model is the bundle's.";
+    d.dynamic_typing = true;
+    const rclcpp::ParameterValue v =
+        declare_parameter("dynamics_adaptation", rclcpp::ParameterValue(false), d);
+    if (v.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+      return v.get<bool>() ? "speed" : "off";
+    }
+    if (v.get_type() == rclcpp::ParameterType::PARAMETER_STRING) {
+      std::string m = v.get<std::string>();
+      for (char& c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (m == "off" || m == "false") return "off";
+      if (m == "speed" || m == "true") return "speed";
+      if (m == "last_layer") return "last_layer";
+    }
+    return "";
   }
   bool declare_bool(const std::string& name, bool def, const std::string& desc) {
     rcl_interfaces::msg::ParameterDescriptor d;
@@ -950,9 +1046,43 @@ class MppiPlannerNode : public rclcpp::Node {
       }
       logged_samples_ = rep.samples;
     }
+    if (ll_pub_ && planner_->last_layer_laps() != ll_published_) publish_last_layer();
     if (++solve_cycle_ % 5 == 0) {
       publish_plan(now());
       if (adapt_pub_) publish_adaptation();
+    }
+  }
+
+  // Once at the first solve (the bundle's own last layer) and once per lap boundary.
+  void publish_last_layer() {
+    ll_published_ = planner_->last_layer_laps();
+    const LastLayerLapStatus st = planner_->last_layer_status(&ll_applied_);
+    std_msgs::msg::Float64MultiArray m;
+    const int row = static_cast<int>(ll_applied_.size() / 2);
+    m.data = {2.0,
+              static_cast<double>(st.lap_index),
+              st.clean ? 1.0 : 0.0,
+              st.applied ? 1.0 : 0.0,
+              static_cast<double>(st.windows_used),
+              static_cast<double>(st.windows_skipped),
+              st.innovation_rms_mps,
+              st.innovation_mean_mps,
+              st.drift_max_box,
+              st.drift_rms,
+              static_cast<double>(st.at_box),
+              static_cast<double>(st.laps),
+              static_cast<double>(st.resets),
+              static_cast<double>(row)};
+    m.data.insert(m.data.end(), ll_applied_.begin(), ll_applied_.end());
+    ll_pub_->publish(m);
+    if (st.laps > 0) {
+      RCLCPP_INFO(get_logger(),
+                  "last layer: lap %u %s, %s; %u windows (%u skipped), innovation rms %.4f m/s "
+                  "mean %+.4f m/s; drift %.2f of the box (rms %.4f, %u at the edge); resets %lu",
+                  st.lap_index, st.clean ? "clean" : "UNCLEAN",
+                  st.applied ? "estimate applied" : "back to the bundle", st.windows_used,
+                  st.windows_skipped, st.innovation_rms_mps, st.innovation_mean_mps,
+                  st.drift_max_box, st.drift_rms, st.at_box, static_cast<unsigned long>(st.resets));
     }
   }
 
@@ -1239,6 +1369,10 @@ class MppiPlannerNode : public rclcpp::Node {
   rclcpp::Publisher<PlannerTimingMsg>::SharedPtr timing_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr adapt_pub_;  // null when off
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr adapt_reset_sub_;
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr ll_pub_;  // null when off
+  rclcpp::Subscription<racer_pnp_msgs::msg::LapEvent>::SharedPtr lap_event_sub_;
+  std::uint64_t ll_published_ = std::numeric_limits<std::uint64_t>::max();
+  std::vector<double> ll_applied_;
   rclcpp::TimerBase::SharedPtr solve_timer_;
   rclcpp::TimerBase::SharedPtr publish_timer_;
 

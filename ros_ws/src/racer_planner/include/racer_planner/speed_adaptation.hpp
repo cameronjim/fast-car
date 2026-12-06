@@ -1,6 +1,6 @@
 // Online adaptation of the dynamics model's speed channel (prototype, owner decision 29; design
 // claude-docs/13 part B, "online adaptation", kept minimal). Off unless the node parameter
-// dynamics_adaptation is true; with it off nothing in the planner changes.
+// dynamics_adaptation is speed (or true, PLAN_PNP2 P7); with it off nothing in the planner changes.
 //
 // What is observable on the car at run time: the wheel speed (/odom/wheel, 50 Hz). There is no
 // IMU and no scan matching odometry, so the yaw channel is NOT adapted (13 part B, known limit).
@@ -15,10 +15,11 @@
 // sample, because the derivative of a noisy and delayed wheel speed is no measurement; the
 // sensitivities, because they make the fitted numbers the step's own parameters.
 //
-// Hard limits: |bias| <= bias_max_mps2, |gain| <= gain_max (the node's parameter ranges cap
-// both), the covariance is held under variance_max (no wind-up without excitation), a window
-// with a non-finite value resets the estimate, and reset() returns to zero. The Python reference
-// is training/racer_pnp_dynamics adaptation.py (same constants and gating).
+// Hard limits: |bias| <= bias_max_mps2, |gain| <= gain_max (default 0.05, PLAN_PNP2 P7; the node's
+// parameter ranges cap both), outside the support the correction decays toward zero with
+// decay_tau_s (2 s), the covariance is held under variance_max (no wind-up without excitation), a
+// window with a non-finite value resets the estimate, and reset() returns to zero. The Python
+// reference is training/racer_pnp_dynamics adaptation.py (same constants and gating).
 #ifndef RACER_PLANNER_SPEED_ADAPTATION_HPP_
 #define RACER_PLANNER_SPEED_ADAPTATION_HPP_
 
@@ -38,12 +39,16 @@ struct SpeedAdaptationParams {
   double variance_max = 1.0;      // no diagonal entry of the covariance above this
   double error_sigma_mps = 0.05;  // the window error a sample is normalised by
   double bias_max_mps2 = 0.5;     // |bias| hard limit (m/s^2)
-  double gain_max = 0.3;          // |gain| hard limit
+  double gain_max = 0.05;         // |gain| hard limit (PLAN_PNP2 P7: +-5%)
   double min_speed_mps = 0.3;     // no update below this wheel speed at the window start
   double min_dt_s = 0.05;         // windows shorter or longer than these are skipped
   double max_dt_s = 2.0;
   double window_s = 0.5;             // comparison window
   double innovation_max_mps2 = 4.0;  // |error| above this times the window is skipped
+  // Outside the support (a window not driving forward, or starting under min_speed_mps) the
+  // correction decays toward nominal (zero) with this time constant (s), per window length;
+  // 0 or less: no decay (PLAN_PNP2 P7).
+  double decay_tau_s = 2.0;
 };
 
 struct SpeedAdaptationStatus {
@@ -53,6 +58,7 @@ struct SpeedAdaptationStatus {
   std::uint64_t updates = 0;     // samples used since the last reset
   std::uint64_t skipped = 0;     // samples offered and not used (gated), since construction
   std::uint64_t resets = 0;      // resets since construction (requested or forced by a bad sample)
+  std::uint64_t decayed = 0;     // windows outside the support that decayed the correction
   bool at_limit = false;         // the last update hit a hard limit
   double last_error_mps2 = 0.0;  // measured minus shadow speed of the last used window (m/s)
 };
@@ -84,6 +90,7 @@ class SpeedAdaptation {
   std::uint64_t updates_ = 0;
   std::uint64_t skipped_ = 0;
   std::uint64_t resets_ = 0;
+  std::uint64_t decayed_ = 0;
   bool at_limit_ = false;
   double last_error_ = 0.0;
 };

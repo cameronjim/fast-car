@@ -454,7 +454,12 @@ def test_the_shadow_descriptor_publishes_apart_and_leaves_the_live_count_alone(
     assert h.spin_until(lambda: len(shadow) >= 1)
     assert shadow[0]["lap"] == 1 and shadow[0]["model_id"] == "lapdesc-node-test"
     assert len(h.events) == 1 and "model_id" not in h.events[0]
-    assert h.spin_until(lambda: h.statuses and "shadow" in h.statuses[-1])
+
+    # The status timer can publish a shadow block from before the lap; wait for one after it.
+    def shadow_counted() -> bool:
+        return bool(h.statuses) and h.statuses[-1].get("shadow", {}).get("laps", 0) >= 1
+
+    assert h.spin_until(shadow_counted)
     s = h.statuses[-1]["shadow"]
     assert s["model_id"] == "lapdesc-node-test" and s["laps"] == 1
     assert h.statuses[-1]["laps"] == 1

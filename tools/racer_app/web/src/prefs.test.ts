@@ -656,3 +656,29 @@ describe("run header variant tag (PLAN_PNP P2)", () => {
     expect(runVariantTag(withP({ lap_memory: false }), "pnp")).toBe("");
   });
 });
+
+describe("the learned first-lap terminal value (PLAN_PNP2 P9)", () => {
+  const withTerminal = { ...options, pnp: { ...options.pnp!, terminal_value: ["terminal-a"] } } as unknown as Options;
+  const bodyOf = (over: Partial<Prefs["pnp"]>, opts: Options = withTerminal) => JSON.parse(JSON.stringify(pnpBody(pnpPrefs(over), opts)));
+  it("defaults to none and sends nothing", () => {
+    expect(DEFAULT_PREFS.pnp.terminal_value).toBe("");
+    expect(bodyOf({})).not.toHaveProperty("pnp_terminal_value");
+    expect(pnpSummary(pnpPrefs({}), withTerminal)).not.toContain("terminal");
+  });
+  it("sends a bundle on offer and says so in the summary", () => {
+    expect(bodyOf({ terminal_value: "terminal-a" })).toMatchObject({ pnp_terminal_value: "terminal-a" });
+    expect(pnpSummary(pnpPrefs({ terminal_value: "terminal-a" }), withTerminal)).toContain("terminal terminal-a");
+  });
+  it("drops a stale name and one an older agent does not offer", () => {
+    expect(bodyOf({ terminal_value: "gone" })).not.toHaveProperty("pnp_terminal_value");
+    expect(bodyOf({ terminal_value: "terminal-a" }, options)).not.toHaveProperty("pnp_terminal_value");
+  });
+  it("the Prototype and Lean presets leave it alone", () => {
+    const camera = { ...withTerminal, pnp: { ...withTerminal.pnp!, lap_modes: ["v0", "v1", "observe"], lap_sources: ["start_scan", "map_pose", "camera"] } } as unknown as Options;
+    expect(prototypePatch(camera)).not.toHaveProperty("terminal_value");
+    expect(leanPatch(camera)).not.toHaveProperty("terminal_value");
+    const picked = { ...DEFAULT_PREFS.pnp, terminal_value: "terminal-a" };
+    expect({ ...picked, ...prototypePatch(camera) }.terminal_value).toBe("terminal-a");
+    expect({ ...picked, ...leanPatch(camera) }.terminal_value).toBe("terminal-a");
+  });
+});

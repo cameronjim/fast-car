@@ -99,6 +99,19 @@ describe("demo fake agent", () => {
     expect((await api.status()).drive.mode).toBe("pnp");
   });
 
+  it("the demo agent takes a terminal value bundle it offers and refuses any other", async () => {
+    const { car, api } = rig();
+    car.preset("running");
+    const base = { mode: "pnp", pnp_backend: "geometric", pnp_dynamics: "dyn-2026-10-20" };
+    const offered = (await api.options()).pnp?.terminal_value ?? [];
+    expect(offered).toEqual(["terminal-v0-2026-12-04"]);
+    for (const bad of ["nope", "x; reboot", "dyn-2026-10-20"]) {
+      await expect(api.startDrive({ ...base, pnp_terminal_value: bad })).rejects.toMatchObject({ status: 400 });
+    }
+    await api.startDrive({ ...base, pnp_terminal_value: offered[0] });
+    expect((await api.status()).drive.mode).toBe("pnp");
+  });
+
   it("the demo agent takes the ratio band with the camera source and refuses it otherwise", async () => {
     const { car, api } = rig();
     car.preset("running");

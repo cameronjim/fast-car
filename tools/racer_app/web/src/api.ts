@@ -46,6 +46,8 @@ export interface PnpOptions {
   reason: string;
   perception: string[];
   dynamics: string[];
+  /** PLAN_PNP2 P9 learned first-lap terminal value bundles (absent on an older agent). */
+  terminal_value?: string[];
   /**
    * Per dynamics bundle: its manifest's io.validity.v_max_mps, the highest speed cap the planner
    * accepts with it, or null when the agent read none (absent on an older agent).
@@ -151,6 +153,8 @@ export interface Prefs {
     recovery_off: boolean;
     /** PLAN_PNP P4: the lap memory's cap step per clean lap in m/s; null: the node's own (not sent). */
     v_cap_step_mps: number | null;
+    /** PLAN_PNP2 P9: a learned first-lap terminal value bundle, or "" for none (not sent). */
+    terminal_value: string;
   };
   tracker: { raceline: string };
 }
@@ -349,6 +353,7 @@ export class Api {
     pnp_rt_sched?: boolean;
     pnp_recovery_off?: boolean;
     pnp_v_cap_step_mps?: number;
+    pnp_terminal_value?: string;
     max_speed_mps?: number;
     min_speed_mps?: number;
     a_lat_max_mps2?: number;

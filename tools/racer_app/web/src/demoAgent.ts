@@ -223,6 +223,7 @@ export class DemoCar {
         reason: "",
         perception: ["net-2026-11-04"],
         dynamics: ["dyn-2026-10-20", "dyn-v0.1-2026-11-12"],
+        terminal_value: ["terminal-v0-2026-12-04"],
         dynamics_v_max_mps: { "dyn-2026-10-20": null, "dyn-v0.1-2026-11-12": 1.3 },
         backends: ["geometric", "net"],
         speed_range: [0.2, 1.5],
@@ -336,6 +337,11 @@ export class DemoCar {
     if (variant !== "registered" && mode !== "v1") return "pnp D v1 variant needs lap mode v1";
     const shadow = b.pnp_shadow_perception;
     if (shadow && shadow === b.pnp_perception) return "the shadow perception bundle cannot be the driving one";
+    const terminal = b.pnp_terminal_value;
+    const terminals = this.options().pnp?.terminal_value ?? [];
+    if (terminal && (typeof terminal !== "string" || !terminals.includes(terminal))) {
+      return `unknown terminal value bundle '${String(terminal)}' (available: ${terminals.join(", ") || "none"})`;
+    }
     return null;
   }
 

@@ -150,6 +150,8 @@ def _describe_laps(params: dict[str, Any]) -> str:
             text += f" {label}"
     if lap["shadow"]:
         text += f" shadow={lap['shadow']}"
+    if lap.get("terminal"):
+        text += f" terminal={lap['terminal']}"
     return text
 
 
@@ -925,7 +927,9 @@ class Controller:
         """Can the Plug-and-Play driver be launched, and with which bundles. A bundle is listed
         when data/pnp/models/<id>/manifest.yaml parses and names a kind; the nodes themselves
         refuse any bundle that does not match this car (checksums, vehicle_params, io)."""
-        found: dict[str, list[str]] = {"track_perception": [], "dynamics": []}
+        # terminal_value: a PLAN_PNP2 P9 learned first-lap terminal value bundle (the planner
+        # reads its manifest.yaml and refuses any other kind).
+        found: dict[str, list[str]] = {"track_perception": [], "dynamics": [], "terminal_value": []}
         # Per dynamics bundle: its io.validity.v_max_mps, the highest speed cap the planner
         # accepts with it (it refuses above, ValidityExceeded), or None when the manifest has no
         # number there (the planner then refuses the bundle itself, ManifestInvalid).
@@ -950,6 +954,7 @@ class Controller:
         status: dict[str, Any] = {
             "perception": found["track_perception"],
             "dynamics": found["dynamics"],
+            "terminal_value": found["terminal_value"],
             "dynamics_v_max_mps": dynamics_v_max,
             "backends": list(cmd.PNP_BACKENDS),
             "speed_range": list(cmd.PNP_SPEED_RANGE),
@@ -1106,6 +1111,7 @@ class Controller:
         pnp_rt_sched: Any = False,
         pnp_recovery_off: Any = False,
         pnp_v_cap_step_mps: Any = None,
+        pnp_terminal_value: Any = "",
         max_speed_mps: float | None = None,
         min_speed_mps: float | None = None,
         a_lat_max_mps2: float | None = None,
@@ -1169,6 +1175,7 @@ class Controller:
                         pnp_rt_sched,
                         pnp_recovery_off,
                         pnp_v_cap_step_mps,
+                        pnp_terminal_value,
                     ),
                 )
                 params.update(resolved)
@@ -1473,10 +1480,17 @@ class Controller:
         ) = lap
         recovery_off = rest[0] if rest else False
         v_cap_step = rest[1] if len(rest) > 1 else None
+        terminal = rest[2] if len(rest) > 2 else ""
         if shadow and (not isinstance(shadow, str) or shadow not in status["perception"]):
             raise ActionError(
                 f"unknown shadow perception bundle {shadow!r} "
                 f"(available: {', '.join(status['perception']) or 'none'})",
+                400,
+            )
+        if terminal and (not isinstance(terminal, str) or terminal not in status["terminal_value"]):
+            raise ActionError(
+                f"unknown terminal value bundle {terminal!r} "
+                f"(available: {', '.join(status['terminal_value']) or 'none'})",
                 400,
             )
         models = self.s.pnp_models_dir
@@ -1500,6 +1514,9 @@ class Controller:
             v_cap_step_mps=v_cap_step,
             shadow_container_path=cmd.container_path(self.s.repo_dir, models / shadow)
             if shadow
+            else "",
+            terminal_container_path=cmd.container_path(self.s.repo_dir, models / terminal)
+            if terminal
             else "",
         )
         return (
@@ -1537,6 +1554,7 @@ class Controller:
                     "counter": lap_counter,
                     "require_counter": require_counter,
                     "shadow": shadow,
+                    "terminal": terminal,
                     "ratio_min": ratio_min,
                     "ratio_max": ratio_max,
                     "rate_hz": rate_hz,
@@ -1837,11 +1855,15 @@ class Controller:
             n.params_file.endswith(".yaml") and cmd.NAME_RE.match(n.params_file)
         ):
             raise ActionError("planner params file must be a plain *.yaml name", 400)
-        for value, what in ((n.shadow_perception, "shadow perception bundle"),):
+        for value, what in (
+            (n.shadow_perception, "shadow perception bundle"),
+            (n.terminal_value, "terminal value bundle"),
+        ):
             if value and not cmd.NAME_RE.match(value):
                 raise ActionError(f"bad {what} name", 400)
         try:
             shadow = cmd.PNP_MODELS_IN_CONTAINER + n.shadow_perception
+            terminal = cmd.PNP_MODELS_IN_CONTAINER + n.terminal_value
             driving = cmd.PNP_MODELS_IN_CONTAINER + n.perception
             cmd.check_pnp_lap(
                 cmd.PnpLap(
@@ -1863,6 +1885,7 @@ class Controller:
                     recovery_off=n.recovery_off,
                     v_cap_step_mps=n.v_cap_step_mps,
                     shadow_container_path=shadow if n.shadow_perception else "",
+                    terminal_container_path=terminal if n.terminal_value else "",
                 ),
                 driving if n.backend == "net" and n.perception else "",
                 n.v_max_mps,

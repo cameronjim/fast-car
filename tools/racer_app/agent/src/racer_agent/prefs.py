@@ -73,6 +73,8 @@ class PnpPrefs(_Strict):
     recovery_off: bool = False
     # PLAN_PNP P4: the lap memory's cap step per clean lap; None: not sent (the node's 0.1).
     v_cap_step_mps: float | None = Field(default=None, ge=0.01, le=1.0)
+    # PLAN_PNP2 P9 learned first-lap terminal value bundle (development); "": not sent.
+    terminal_value: str = ""
 
 
 class TrackerPrefs(_Strict):

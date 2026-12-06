@@ -429,7 +429,7 @@ def test_the_options_list_the_modes_and_sources_the_launch_file_declares(pnp_car
     assert status["lap_sources"] == ["start_scan", "map_pose"]
     assert set(status) - {"lap_modes", "lap_sources"} == {
         "available", "reason", "perception", "dynamics", "backends", "speed_range",
-        "default_speed", "params_files", "dynamics_v_max_mps",
+        "default_speed", "params_files", "dynamics_v_max_mps", "terminal_value",
     }  # fmt: skip
 
 
@@ -846,3 +846,118 @@ def test_cap_step_is_sent_only_when_set_and_only_if_declared():
         build(lap(lap_memory=True, v_cap_step_mps=0.2), launch=DECL_RATE)
     assert Prefs().pnp.v_cap_step_mps is None
     assert Prefs.model_validate({"pnp": {"v_cap_step_mps": 0.2}}).pnp.v_cap_step_mps == 0.2
+
+
+# -- PLAN_PNP2 P9: the learned first-lap terminal value bundle (terminal_bundle) ------------------
+
+TERMINAL = "terminal-v0-2026-12-04"
+DECL_TERMINAL = {**DECL_OBSERVE, "terminal_bundle": None}
+
+
+def test_the_terminal_bundle_is_sent_only_when_set():
+    assert build(lap(), launch=DECL_TERMINAL) == MAIN_GEOMETRIC
+    assert build(lap(terminal_container_path=""), launch=REAL) == MAIN_GEOMETRIC
+    out = build(lap(terminal_container_path=PNP + TERMINAL), launch=DECL_TERMINAL)
+    assert out == f"{MAIN_GEOMETRIC} terminal_bundle:={PNP}{TERMINAL}"
+
+
+def test_the_real_launch_declares_terminal_bundle():
+    assert "terminal_bundle" in REAL
+    out = build(lap(terminal_container_path=PNP + TERMINAL), launch=REAL)
+    assert out.endswith(f" terminal_bundle:={PNP}{TERMINAL}")
+
+
+def test_a_launch_without_terminal_bundle_refuses_it():
+    with pytest.raises(cmd.CommandError, match="terminal_bundle is not available in this build"):
+        build(lap(terminal_container_path=PNP + TERMINAL), launch=DECL_OBSERVE)
+    with pytest.raises(cmd.CommandError, match="not available in this build"):
+        build(
+            lap(terminal_container_path=PNP + TERMINAL),
+            launch=cmd.parse_launch_declarations(OLD_LAUNCH),
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["x; reboot", "$(reboot)", "x y", "a/b", "..", "x`id`", "x|y", "x&y", "x\nreboot", "x>y"],
+)
+def test_shell_metacharacters_in_the_terminal_bundle_name_are_refused(name):
+    with pytest.raises(cmd.CommandError):
+        build(lap(terminal_container_path=PNP + name), launch=DECL_TERMINAL)
+
+
+@pytest.mark.parametrize("bad", [5, None, True, ["x"]])
+def test_a_terminal_bundle_that_is_not_a_name_is_refused(bad):
+    with pytest.raises(cmd.CommandError, match="terminal value bundle"):
+        build(lap(terminal_container_path=bad), launch=DECL_TERMINAL)
+
+
+@pytest.fixture
+def terminal_car(pnp_car):
+    make_bundle(pnp_car, TERMINAL, "terminal_value")
+    launch = pnp_car.repo / "ros_ws/src/racer_bringup/launch/pnp.launch.py"
+    launch.write_text(
+        LAUNCH_WITHOUT_OBSERVE.replace(
+            "    ])\n",
+            '        DeclareLaunchArgument(TERMINAL_BUNDLE_ARG, default_value=""),\n    ])\n',
+        ).replace(
+            'LAP_MODES = ("v0", "v1")',
+            'LAP_MODES = ("v0", "v1")\nTERMINAL_BUNDLE_ARG = "terminal_bundle"',
+        )
+    )
+    return pnp_car
+
+
+def test_the_options_list_only_terminal_value_bundles(terminal_car):
+    status = terminal_car.controller.options()["pnp"]
+    assert status["terminal_value"] == [TERMINAL]
+    assert TERMINAL not in status["perception"] + status["dynamics"]
+
+
+def test_a_drive_with_a_terminal_bundle_sends_it_and_one_without_is_main(terminal_car):
+    c = terminal_car.controller
+    c.start_drive("pnp", pnp_backend="geometric", pnp_dynamics=DYN, pnp_terminal_value=TERMINAL)
+    assert terminal_car.world.drive_cmd == f"{MAIN_GEOMETRIC} terminal_bundle:={PNP}{TERMINAL}"
+
+
+def test_a_default_drive_against_a_launch_with_terminal_bundle_is_the_command_of_main(
+    terminal_car,
+):
+    terminal_car.controller.start_drive("pnp", pnp_backend="geometric", pnp_dynamics=DYN)
+    assert terminal_car.world.drive_cmd == MAIN_GEOMETRIC
+
+
+@pytest.mark.parametrize("name", [DYN, NET, "nope", "x; reboot", 5])
+def test_the_controller_refuses_a_terminal_bundle_of_another_kind_or_unknown(terminal_car, name):
+    with pytest.raises(ActionError, match="unknown terminal value bundle"):
+        terminal_car.controller.start_drive(
+            "pnp", pnp_backend="geometric", pnp_dynamics=DYN, pnp_terminal_value=name
+        )
+    assert terminal_car.world.drive_cmd == ""
+
+
+def test_a_terminal_bundle_is_refused_when_the_cars_launch_lacks_the_arg(client, pnp_car):
+    make_bundle(pnp_car, TERMINAL, "terminal_value")
+    r = post(client, pnp_terminal_value=TERMINAL)
+    assert r.status_code == 400 and "not available in this build" in r.json()["error"]
+    assert pnp_car.world.drive_cmd == ""
+
+
+def test_the_terminal_bundle_round_trips_over_http(terminal_car):
+    app = create_app(
+        terminal_car.controller, terminal_car.settings, web_dist=None, start_background=False
+    )
+    r = post(TestClient(app, client=("192.168.1.50", 40000)), pnp_terminal_value=TERMINAL)
+    assert r.status_code == 200, r.text
+    assert terminal_car.world.drive_cmd.endswith(f" terminal_bundle:={PNP}{TERMINAL}")
+
+
+def test_the_terminal_pref_defaults_to_none_and_an_unsafe_name_is_not_saved(pnp_car):
+    assert Prefs().pnp.terminal_value == ""
+    prefs = Prefs()
+    prefs.pnp.terminal_value = TERMINAL
+    pnp_car.controller.set_prefs(prefs)
+    assert pnp_car.controller.get_prefs()["prefs"]["pnp"]["terminal_value"] == TERMINAL
+    prefs.pnp.terminal_value = "x; reboot"
+    with pytest.raises(ActionError, match="bad terminal value bundle name"):
+        pnp_car.controller.set_prefs(prefs)

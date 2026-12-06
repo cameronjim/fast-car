@@ -33,6 +33,7 @@ import planner_launch_common as common
 import rclpy
 from launch_ros.actions import Node as LaunchNode
 from racer_pnp_msgs.msg import LapEvent, PlannerStatus
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float64MultiArray
 
 _ROOT = Path(tempfile.mkdtemp(prefix="racer_planner_l3_ll_"))
@@ -58,6 +59,13 @@ def _bundle_last_layer() -> list[float]:
     w3 = H * 4 + H + H * H + H
     b3 = w3 + 2 * H
     return [*w[w3 : w3 + H], w[b3], *w[w3 + H : w3 + 2 * H], w[b3 + 1]]
+
+
+# The node latches /pnp/dynamics/last_layer: the first-solve status can go out before this
+# client is discovered.
+_LATCHED_50 = QoSProfile(
+    depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+)
 
 
 @pytest.mark.launch_test
@@ -94,7 +102,7 @@ class TestLastLayerOn(unittest.TestCase):
             PlannerStatus, "/pnp/planner/status", cls.status.append, common.reliable(50)
         )
         cls.node.create_subscription(
-            Float64MultiArray, "/pnp/dynamics/last_layer", cls.ll.append, common.reliable(50)
+            Float64MultiArray, "/pnp/dynamics/last_layer", cls.ll.append, _LATCHED_50
         )
         cls.node.create_subscription(
             Float64MultiArray, "/pnp/dynamics/adaptation", cls.speed.append, common.reliable(10)

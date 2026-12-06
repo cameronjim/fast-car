@@ -695,8 +695,11 @@ class MppiPlannerNode : public rclcpp::Node {
     plan_pub_ = create_publisher<nav_msgs::msg::Path>("/pnp/plan", reliable_5);
     timing_pub_ = create_publisher<PlannerTimingMsg>("/pnp/planner/timing", reliable_50);
     if (cfg.last_layer.enabled) {
-      ll_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/pnp/dynamics/last_layer",
-                                                                   reliable_50);
+      // Transient local: one status per lap (and one at the first solve), so a subscriber that
+      // joins late (the app, a test) still gets the history.
+      ll_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
+          "/pnp/dynamics/last_layer",
+          rclcpp::QoS(rclcpp::KeepLast(50)).reliable().transient_local());
       lap_event_sub_ = create_subscription<racer_pnp_msgs::msg::LapEvent>(
           "/pnp/lap/event", reliable_50,
           [this](const racer_pnp_msgs::msg::LapEvent::SharedPtr msg) {

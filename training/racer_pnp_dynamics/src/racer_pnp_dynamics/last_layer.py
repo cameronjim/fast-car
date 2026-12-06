@@ -260,6 +260,12 @@ def _fmt(x: float) -> str:
     return repr(float(x))
 
 
+def _q(x: float) -> float:
+    """A random draw rounded to 1e-9: numpy's normal sampler differs in the last bit between
+    macOS and Linux, and the fixture must come out byte-identical on both."""
+    return round(float(x), 9)
+
+
 def parity_rows(seed: int = 20261205, n_ops: int = 600) -> list[str]:
     """A seeded sequence of windows and lap boundaries with the state after each: the bundle row
     first (kind `bundle`, its 18 numbers in in0..), then `update` and `lap` rows. Covers every
@@ -267,10 +273,10 @@ def parity_rows(seed: int = 20261205, n_ops: int = 600) -> list[str]:
     clean and unclean laps."""
     n = PARITY_HIDDEN + 1
     rng = np.random.default_rng(seed)
-    bundle = [float(x) for x in rng.normal(0.0, 0.4, 2 * n)]
+    bundle = [_q(x) for x in rng.normal(0.0, 0.4, 2 * n)]
     bundle[3] = 0.0  # a zero weight: the box is box_abs wide
     est = LastLayerAdaptation(LastLayerParams(), bundle)
-    true_row = [b + float(d) for b, d in zip(bundle[:n], rng.normal(0.0, 0.08, n))]
+    true_row = [b + _q(d) for b, d in zip(bundle[:n], rng.normal(0.0, 0.08, n))]
     width = len(parity_header().split(","))
     rows = ["bundle," + ",".join(_fmt(w) for w in bundle) + ",0" * (width - 1 - 2 * n)]
     lap = 0
@@ -294,11 +300,11 @@ def parity_rows(seed: int = 20261205, n_ops: int = 600) -> list[str]:
             ]
             kind, ret = "lap", 0
         else:
-            s = [float(x) for x in rng.uniform(-0.25, 0.25, n)]
-            s[n - 1] = float(rng.uniform(0.05, 0.25))  # the bias feature is 1: S grows with dt
+            s = [_q(x) for x in rng.uniform(-0.25, 0.25, n)]
+            s[n - 1] = _q(rng.uniform(0.05, 0.25))  # the bias feature is 1: S grows with dt
             err = sum(s[j] * (true_row[j] - est.applied[j]) for j in range(n))
-            err += float(rng.normal(0.0, 0.01))
-            v0, span, fwd = float(rng.uniform(0.35, 1.4)), 0.5, True
+            err += _q(rng.normal(0.0, 0.01))
+            v0, span, fwd = _q(rng.uniform(0.35, 1.4)), 0.5, True
             pick = int(rng.integers(0, 40))
             if pick == 0:
                 fwd = False

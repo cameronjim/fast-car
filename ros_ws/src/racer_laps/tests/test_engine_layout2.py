@@ -185,11 +185,22 @@ def test_the_engine_marks_a_tight_corner_of_lap_1_and_holds_its_speed_there() ->
 
 def test_the_engine_reads_saturated_steering_against_the_vehicle_limit() -> None:
     steer = steering_for(LAP_M)
-    rig = EngineRig(mode="v1", max_steering_rad=steer / 0.95)  # the lap is at 95% lock throughout
+    # the lap is at 95% lock throughout
+    rig = EngineRig(mode="v1", max_steering_rad=steer / 0.95, limit_steering_fraction=0.9)
     rig.mem.on_drive_raw(1.0, -steer)  # the planner's command (/drive_raw) is what is judged
     rig.laps(1)
     assert rig.mem.status()["limit_stations"] == rig.mem.station_set.limit_mask.size
-    off = EngineRig(mode="v1", max_steering_rad=steer / 0.5)
+    off = EngineRig(mode="v1", max_steering_rad=steer / 0.5, limit_steering_fraction=0.9)
     off.mem.on_drive_raw(1.0, -steer)
     off.laps(1)
     assert off.mem.status()["limit_stations"] == 0
+
+
+def test_the_steering_check_is_off_by_default() -> None:
+    """Layout 1 (car 2026-12-07) is driven near full lock most of the lap: a lap at 95% lock with
+    room to spare marks no limit station unless the steering check is turned on."""
+    steer = steering_for(LAP_M)
+    rig = EngineRig(mode="v1", max_steering_rad=steer / 0.95)
+    rig.mem.on_drive_raw(1.0, -steer)
+    rig.laps(2)
+    assert rig.mem.status()["limit_stations"] == 0

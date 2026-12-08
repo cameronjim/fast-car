@@ -165,7 +165,10 @@ class LapConfig:
     #: `max_steering_rad`) turns a check off. `max_steering_rad` comes from vehicle_params
     #: steering.max_angle_rad (the node fills it from the generated binding).
     limit_clearance_m: float = 0.15
-    limit_steering_fraction: float = 0.9
+    #: Off by default (2026-12-08): on layout 1 the car steers at or past 0.9 of full lock 85
+    #: percent of the lap (car drives 1 and 4, 2026-12-07), so 0.9 marked every station and the
+    #: cap never rose. Saturated steering alone does not say the car is at its limit there.
+    limit_steering_fraction: float = 0.0
     max_steering_rad: float = math.nan
     limit_lead_m: float = 0.5
 

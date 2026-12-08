@@ -363,6 +363,28 @@ class MppiPlannerNode : public rclcpp::Node {
         declare_double("move_margin", mp.move_margin, 0.0, 100.0,
                        "Cost the best moving sample must beat the best standing one by.");
     mp.w_term = declare_double("w_term", mp.w_term, 0.0, 1e5, "Stop within sight weight.");
+    // Car 2026-12-07 layout 2 (docs/notes/layout2-diagnosis-2026-12-07.md), both off by default.
+    mp.creep_on_tie = declare_bool(
+        "creep_on_tie", mp.creep_on_tie,
+        "When standing wins the stand or move choice but collision free moving samples exist, "
+        "creep "
+        "at the speed floor along the cheapest of them that keeps creep_min_clearance_m and makes "
+        "creep_min_progress_m of progress, instead of standing (BLOCKED below the speed floor).");
+    mp.creep_min_clearance_m =
+        declare_double("creep_min_clearance_m", mp.creep_min_clearance_m, 0.0, 1.0,
+                       "Smallest footprint clearance a creep plan may have on any step (m).");
+    mp.creep_min_progress_m =
+        declare_double("creep_min_progress_m", mp.creep_min_progress_m, 0.0, 2.0,
+                       "Least progress over the horizon a creep plan must make (m).");
+    mp.creep_candidates = static_cast<int>(
+        declare_int("creep_candidates", mp.creep_candidates, 1, kMaxCreepCandidates,
+                    "Cheapest clean moving samples tried at the floor speed by creep_on_tie."));
+    mp.soft_room_fraction = declare_double(
+        "soft_room_fraction", mp.soft_room_fraction, 0.0, 1.0,
+        "The soft clearance margin's base is at most max(soft_base_min_m, this * room), room the "
+        "largest minimum clearance a clean moving sample kept last solve; 0 is off.");
+    mp.soft_base_min_m = declare_double("soft_base_min_m", mp.soft_base_min_m, 0.0, 1.0,
+                                        "Floor of the room-capped soft margin base (m).");
     mp.w_gate = declare_double("w_gate", mp.w_gate, 0.0, 1e4,
                                "Weight of the gate aware cost: how far the first 0.3 s of a plan "
                                "stay from the safety gate's TTC and distance-floor band (0 off).");

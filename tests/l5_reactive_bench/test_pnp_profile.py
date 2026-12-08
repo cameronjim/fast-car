@@ -80,6 +80,13 @@ def test_an_unknown_profile_key_refuses():
         pp.profile_argv({"backend": "net", "rt_sched": "on"}, MODELS)
 
 
+def test_stall_fix_maps_to_the_runner_flag():
+    argv, _ = pp.profile_argv({"stall_fix": "true"}, MODELS)
+    assert argv == ["--stall-fix"]
+    argv, _ = pp.profile_argv({"stall_fix": "false"}, MODELS)
+    assert argv == ["--no-stall-fix"]
+
+
 def test_bad_boolean_refuses():
     with pytest.raises(ValueError, match="true or false"):
         pp.profile_argv({"dynamics_fast_mlp": "yes"}, MODELS)

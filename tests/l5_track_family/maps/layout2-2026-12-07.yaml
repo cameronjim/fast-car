@@ -1,0 +1,7 @@
+image: layout2-2026-12-07.pgm
+resolution: 0.05
+origin: [-2.9542, -2.8442, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
+# layout reconstructed from the 2026-12-07 car bag by scan-to-map ICP on wheel odometry + steering (l2w); origin (0,0) is the car's start pose, heading +x

@@ -455,6 +455,21 @@ def recovery_parameters(enabled: bool) -> dict:
     return {} if enabled else {RECOVERY_PARAM: False}
 
 
+STALL_FIX_ARG = "stall_fix"
+# The room-capped soft margin of stall_fix: the soft clearance base is at most 0.8 of the room a
+# clean moving sample kept (docs/notes/planner-stall-fix-2026-12-07.md).
+STALL_FIX_ROOM_FRACTION = 0.8
+
+
+def stall_fix_parameters(enabled: bool) -> dict:
+    """Planner parameters of the layout 2 stall fix (car 2026-12-07): none when off, so a launch
+    without it starts the planner exactly as before. On: creep at the speed floor on a stand or
+    move cost tie, and the soft clearance base capped by the room a bend actually leaves."""
+    if not enabled:
+        return {}
+    return {"creep_on_tie": True, "soft_room_fraction": STALL_FIX_ROOM_FRACTION}
+
+
 FAST_MLP_PARAM = "dynamics_fast_mlp"
 
 
@@ -1222,6 +1237,8 @@ def _make_actions(context: LaunchContext) -> list:
     planner_params.update(solve_threads_parameters(solve_threads))
     recovery = LaunchConfiguration(RECOVERY_PARAM, default="true").perform(context).strip()
     planner_params.update(recovery_parameters(_bool(recovery, RECOVERY_PARAM)))
+    stall_fix = LaunchConfiguration(STALL_FIX_ARG, default="false").perform(context).strip()
+    planner_params.update(stall_fix_parameters(_bool(stall_fix, STALL_FIX_ARG)))
     lap_memory = _bool(arg("lap_memory"), "lap_memory")
     deskew_on = _bool(arg("deskew"), "deskew")
     scan_remapping = DESKEW_REMAPPING if deskew_on else None
@@ -1701,6 +1718,17 @@ def generate_launch_description() -> LaunchDescription:
                     "unchanged) | speed (true): online bias and gain of the model's speed channel "
                     "from the wheel speed | last_layer: between-lap least squares on the "
                     "residual's last layer, applied at clean laps, inside a box, logged per lap."
+                ),
+            ),
+            DeclareLaunchArgument(
+                STALL_FIX_ARG,
+                default_value=_ProfileDefault(STALL_FIX_ARG, "false"),
+                choices=["true", "false"],
+                description=(
+                    "Car 2026-12-07 layout 2 stall fix. true: the planner creeps at the speed "
+                    "floor when standing only ties with moving (creep_on_tie) and caps the soft "
+                    "clearance base by the room the bend leaves (soft_room_fraction 0.8). false "
+                    "(default): the planner is unchanged."
                 ),
             ),
             DeclareLaunchArgument(

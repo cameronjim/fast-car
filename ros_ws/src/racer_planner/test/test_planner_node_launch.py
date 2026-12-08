@@ -203,7 +203,7 @@ class TestPlannerNodeNominal(unittest.TestCase):
             self.assertLessEqual(t.odom_receipt_s, t.solve_start_s + 1e-3)
             self.assertLessEqual(t.solve_start_s, t.solve_end_s)
             self.assertLessEqual(t.solve_end_s, publish + 1e-3)
-            self.assertIn(t.final_sequence, (0, 1, 2))
+            self.assertIn(t.final_sequence, (0, 1, 2, 3))
             self.assertEqual(len(t.cost_terms), 11)
             self.assertTrue(all(math.isfinite(c) for c in t.cost_terms))
             self.assertLessEqual(t.speed_limiter, PlannerTiming.SPEED_LIMITER_SAMPLE_CHOICE)

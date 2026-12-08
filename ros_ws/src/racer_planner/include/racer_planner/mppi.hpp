@@ -146,7 +146,34 @@ struct MppiParams {
   // sequence is re-evaluated with every speed command raised by this much.
   double limiter_probe_mps = 0.1;
   double limiter_cap_band_mps = 0.05;  // "at the cap": the plan speed is within this of it
+  // Car 2026-12-07, layout 2 (docs/notes/layout2-diagnosis-2026-12-07.md). Both default off: the
+  // behaviour before them. On a bend the car can only just make, the soft clearance cost of every
+  // moving sample can climb until standing ties with moving, and the plan stands although the car
+  // is well clear (BLOCKED below the speed floor, a cost tie and not a block).
+  //
+  // creep_on_tie: when the stand or move choice picks standing but collision free moving samples
+  // exist, the creep_candidates cheapest of them are re-timed (the speed floor over plan_window_s,
+  // then the sample's own speed capped at the floor, so a sample that stops late still stops) and
+  // rolled out again; the cheapest that does not collide, keeps at least creep_min_clearance_m on
+  // every step, makes at least creep_min_progress_m of progress and (with a gate table) whose first
+  // command the predicted safety gate would neither brake nor hold latched becomes the plan
+  // (FinalSequence::kCreep). If none qualifies, or the cap is under the floor, the plan stands as
+  // before. Every sample colliding stays kAllCollide, and the hard margin d_hard_m, the footprint
+  // and safety_node are unchanged.
+  bool creep_on_tie = false;
+  double creep_min_clearance_m = 0.06;
+  double creep_min_progress_m = 0.05;
+  int creep_candidates = 8;  // 1 to kMaxCreepCandidates
+  // soft_room_fraction (0 off): the base of the soft clearance margin is at most
+  // max(soft_base_min_m, soft_room_fraction * room), room being the largest minimum clearance a
+  // collision free moving sample kept in the previous solve (what the bend actually leaves; no
+  // value yet, or no such sample: no cap). The speed part t_headway_s * v is unchanged, so this
+  // only acts where the room is under d_soft_base_m / soft_room_fraction.
+  double soft_room_fraction = 0.0;
+  double soft_base_min_m = 0.05;
 };
+
+constexpr int kMaxCreepCandidates = 16;
 
 // What the final command sequence of a solve is (SolveOutput::final_sequence). The numeric values
 // are the PlannerTiming.msg constants.
@@ -154,6 +181,7 @@ enum class FinalSequence : std::uint8_t {
   kMean = 0,        // the smoothed weighted mean, collision free and finite
   kFallback = 1,    // the mean collided or was not finite: the best clean sample of its class
   kAllCollide = 2,  // every sample collided: the least bad one with speed 0
+  kCreep = 3,       // standing won the choice; a clean moving sample at the floor (creep_on_tie)
 };
 
 // Which term limits the speed of the final sequence. The numeric values are the PlannerTiming.msg
@@ -267,6 +295,12 @@ struct SolveOutput {
   bool best_is_memory = false;
   // PLAN_PNP2 P9: the learned terminal table was built and costed this solve.
   bool learned_terminal = false;
+  // creep_on_tie took the plan this solve (final_sequence kCreep).
+  bool creep = false;
+  // soft_room_fraction: the soft margin base this solve used (d_soft_base_m when uncapped) and the
+  // room the next solve will cap it with (NaN: none).
+  double soft_base_used_m = 0.0;
+  double room_m = std::numeric_limits<double>::quiet_NaN();
 };
 
 // The terms of a CostBreakdown in the order of PlannerTiming.cost_terms.
@@ -363,6 +397,7 @@ class MppiSolver {
     double curv_v2[kTrackStations] = {};  // a_lat / kappa at each, m^2/s^2 (large on a straight)
     bool use_terminal = false;            // P9 learned terminal table built for this solve
     TerminalTable terminal;
+    double d_soft_base_m = 0.0;  // d_soft_base_m, capped by the room (soft_room_fraction)
   };
   Ctx make_ctx(const SolveInput& in) const;
   // gate_barrier_predicted: true when an obstacle is within `max_m` of arc length along the arc
@@ -373,6 +408,9 @@ class MppiSolver {
                   Pose2* poses) const;
   // Returns the number of memory samples built (indices kStructuredSamples onward).
   int build_samples(const SolveInput& in, const Ctx& ctx, double v_cap);
+  // creep_on_tie: puts the creep plan in u_new_ and its evaluation in *pbd (and the plan poses)
+  // and returns true, or returns false and changes nothing.
+  bool try_creep(const SolveInput& in, const Ctx& ctx, double v_cap, CostBreakdown* pbd);
   SpeedLimiter limiter_of(const SolveInput& in, const Ctx& ctx, const CostBreakdown& base,
                           double plan_speed_mps, double v_cap);
 
@@ -394,6 +432,9 @@ class MppiSolver {
   std::vector<double> scratch_;     // capacity, for the median
   std::vector<unsigned char> hit_;  // capacity, 1 when the sample collided
   std::vector<unsigned char> cls_;  // capacity, 1 when the sample moves (see solve)
+  std::vector<double> clear_;       // capacity, each sample's minimum clearance
+  std::vector<Control> creep_;      // the creep candidate being rolled out
+  double room_m_ = std::numeric_limits<double>::quiet_NaN();  // soft_room_fraction, last solve
   std::vector<Control> u_new_;
   std::vector<Control> probe_;  // the limiter probe sequence
   std::vector<Pose2> plan_;

@@ -75,7 +75,7 @@ LIMITER_NAMES = {
     6: "validity",
     7: "sample_choice",
 }
-FINAL_NAMES = {0: "mean", 1: "fallback", 2: "all_collide"}
+FINAL_NAMES = {0: "mean", 1: "fallback", 2: "all_collide", 3: "creep"}
 SEVERITY_NAMES = {0: "info", 1: "warning", 2: "brake"}
 PHASE_ENGAGE = 0
 

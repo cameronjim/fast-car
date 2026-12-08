@@ -140,6 +140,12 @@ std::map<std::string, Param> default_params() {
   // NOT a node parameter: the replay measures M-C1 (brief 42) by running the solver with and
   // without the final sequence check. 0 is the behaviour of main f5db7f1.
   i("check_final_sequence", mp.check_final_sequence ? 1 : 0, 0, 1);
+  i("creep_on_tie", mp.creep_on_tie ? 1 : 0, 0, 1);
+  d("creep_min_clearance_m", mp.creep_min_clearance_m, 0.0, 1.0);
+  d("creep_min_progress_m", mp.creep_min_progress_m, 0.0, 2.0);
+  i("creep_candidates", mp.creep_candidates, 1, kMaxCreepCandidates);
+  d("soft_room_fraction", mp.soft_room_fraction, 0.0, 1.0);
+  d("soft_base_min_m", mp.soft_base_min_m, 0.0, 1.0);
   d("speed_floor_margin_mps", mp.speed_floor_margin_mps, 0.0, 0.5);
   d("steer_output_hysteresis_rad", lg.steer_output_hysteresis_rad, 0.0, 0.02);
   d("gap_reset_s", lg.gap_reset_s, 0.0, 0.058);
@@ -283,6 +289,12 @@ PlannerConfig config_from(const std::map<std::string, Param>& params) {
   mp.w_trust = v("w_trust");
   mp.move_margin = v("move_margin");
   mp.check_final_sequence = v("check_final_sequence") != 0.0;
+  mp.creep_on_tie = v("creep_on_tie") != 0.0;
+  mp.creep_min_clearance_m = v("creep_min_clearance_m");
+  mp.creep_min_progress_m = v("creep_min_progress_m");
+  mp.creep_candidates = static_cast<int>(v("creep_candidates"));
+  mp.soft_room_fraction = v("soft_room_fraction");
+  mp.soft_base_min_m = v("soft_base_min_m");
   mp.speed_floor_margin_mps = v("speed_floor_margin_mps");
   cfg.budget.halve_over_s = v("solve_halve_over_ms") * 1e-3;
   cfg.budget.restore_under_s = v("solve_restore_under_ms") * 1e-3;

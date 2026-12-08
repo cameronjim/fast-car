@@ -892,6 +892,7 @@ def run_benchmark(args: argparse.Namespace) -> dict:
         planner.update(pnp_launch.fast_mlp_parameters(args.dynamics_fast_mlp))
         planner.update(pnp_launch.mlp_float32_parameters(args.dynamics_mlp_float32))
         planner.update(pnp_launch.recovery_parameters(args.recovery_enabled))
+        planner.update(pnp_launch.stall_fix_parameters(args.stall_fix))
         planner.update(json.loads(args.planner_params_json))
         if args.wall_clock:
             planner["use_sim_time"] = True
@@ -1984,6 +1985,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_const",
         const=False,
         help="driver pnp: dynamics_adaptation off (the default)",
+    )
+    parser.add_argument(
+        "--stall-fix",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="driver pnp: the planner's layout 2 stall fix (pnp.launch.py stall_fix, car "
+        "2026-12-07): creep on a stand or move cost tie, room-capped soft margin",
     )
     parser.add_argument(
         "--recovery-enabled",

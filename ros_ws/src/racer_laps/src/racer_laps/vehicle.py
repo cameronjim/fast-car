@@ -11,6 +11,7 @@ does (the same approach as racer_track_perception.vehicle).
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import sys
 import types
@@ -33,6 +34,8 @@ class LapVehicle:
     body: Body
     wheelbase_m: float
     yaw_gain_table: tuple[tuple[float, float], ...]
+    #: steering.max_angle_rad (the planning limit, both ways); NaN when not given (offline only).
+    max_steering_rad: float = math.nan
 
 
 def from_generated(vp: Any) -> LapVehicle:
@@ -47,6 +50,7 @@ def from_generated(vp: Any) -> LapVehicle:
         "chassis.front_overhang_m": vp.chassis.front_overhang_m,
         "chassis.wheelbase_m": vp.chassis.wheelbase_m,
         "chassis.width_m": vp.chassis.width_m,
+        "steering.max_angle_rad": vp.steering.max_angle_rad,
     }
     for name, value in fields.items():
         if value is None:
@@ -62,6 +66,7 @@ def from_generated(vp: Any) -> LapVehicle:
         ),
         wheelbase_m=wheelbase,
         yaw_gain_table=table,
+        max_steering_rad=float(vp.steering.max_angle_rad),
     )
 
 

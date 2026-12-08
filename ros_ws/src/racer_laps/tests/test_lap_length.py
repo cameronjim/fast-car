@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from racer_laps.cap_schedule import CapSchedule
-from racer_laps.gate import LapLengthEstimate
+from racer_laps.gate import LENGTH_AGREE_REL, LapLengthEstimate
 from racer_laps.station_set import StationSet
 from test_station_set import lap_samples
 
@@ -93,7 +93,11 @@ def test_clear() -> None:
 @given(
     true_len=st.floats(4.0, 40.0),
     poison=st.floats(0.3, 0.9),
-    jitter=st.lists(st.floats(-0.02, 0.02), min_size=6, max_size=6),
+    # Two honest laps must agree under the rule (|a - b| <= LENGTH_AGREE_REL * median). Jitter of
+    # +/- half the share puts them exactly on that edge, where float rounding decides; stay inside.
+    jitter=st.lists(
+        st.floats(-0.45 * LENGTH_AGREE_REL, 0.45 * LENGTH_AGREE_REL), min_size=6, max_size=6
+    ),
 )
 def test_a_poisoned_first_lap_heals_whatever_the_length(
     true_len: float, poison: float, jitter: list[float]

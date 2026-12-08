@@ -34,6 +34,14 @@ bound, is the active limit: the car never reaches `v_safe + explore`, so `v_safe
 * outside a zone the bound is `b(s)` (no explore step: the step is in `b`), inside one the zone's.
 A doubtful closure moves nothing. The score and the reason of every step are kept per lap.
 
+Limit stations (2026-12-07, layout 2). A station where the newest lap with data there drove at the
+car's limit, plan clearance under `limit_clearance_m` or steering at or past `limit_steering_rad`
+(a share of vehicle_params steering.max_angle_rad), plus `limit_lead_m` before it, gets no
+exploration: in `achieved` the bound there is `v_safe` (the best speed driven, no
+`explore_dv_mps`), in `margin` the bound does not step up there. Lap 1 went round one corner at full
+lock with 0.10 m to spare and lap 2, explored 0.2 m/s faster there, met the safety gate and was
+boxed in. A later lap that passes the station off the limit releases it. See `note_limits`.
+
 Honest limits. The set is (station, speed), not the full state: lateral position and heading are
 constrained by the live scan in the planner, not by memory. The improvement proof of Learning MPC
 (Rosolia and Borrelli) assumes a perfect model and a full-state safe set; neither holds here. That
@@ -309,6 +317,8 @@ class StationSet:
         self._halve_until: FloatArray = np.zeros(0)
         #: One `MarginStep` per lap that moved (or tried to move) the K7 bound.
         self.margin_log: list[MarginStep] = []
+        #: Limit stations (empty until `note_limits` runs on the grid): no exploration there.
+        self._limit: NDArray[np.bool_] = np.zeros(0, dtype=bool)
         #: Brief 53 switch: `update` (registered) builds Q from every stored lap,
         #: `freeze_after_first_clean_lap` from the first stored lap only (the speed profile still
         #: learns from every lap).
@@ -482,6 +492,9 @@ class StationSet:
             self._b = np.interp(u_new[:n_new], u_old, np.concatenate([self._b, self._b[:1]]))
             h_ext = np.concatenate([self._halve_until, self._halve_until[:1]])
             self._halve_until = np.round(np.interp(u_new[:n_new], u_old, h_ext))
+        if self._limit.size == n_old:
+            lim_ext = np.concatenate([self._limit, self._limit[:1]]).astype(float)
+            self._limit = np.interp(u_new[:n_new], u_old, lim_ext) > 0.0
         self._l_ref = float(l_ref_m)
         self._n = n_new
         self._rebuild()
@@ -585,7 +598,7 @@ class StationSet:
         healthy = np.isfinite(g) & (g < MARGIN_UP_BELOW) & ~caution
         over = np.isfinite(g) & (g > MARGIN_DOWN_ABOVE)
         down = caution | over
-        up = healthy & bool(stored)
+        up = healthy & bool(stored) & ~self._limit_on_grid()
         step = np.where(lap_index <= self._halve_until, 0.5 * step_up_mps, step_up_mps)
         b = self._b + np.where(up, step, 0.0)
         b = np.where(down, b - step_down_mps, b)
@@ -605,6 +618,75 @@ class StationSet:
         )
         self.margin_log.append(rec)
         return rec
+
+    # -- limit stations (2026-12-07) ---------------------------------------------------------
+
+    @property
+    def limit_mask(self) -> NDArray[np.bool_]:
+        """Limit stations on the grid (no exploration there); empty before `note_limits`."""
+        return self._limit_on_grid().copy()
+
+    def _limit_on_grid(self) -> NDArray[np.bool_]:
+        if self._limit.size != self._n:
+            return np.zeros(self._n, dtype=bool)
+        return self._limit
+
+    def _limit_at(self, s_mod: FloatArray) -> NDArray[np.bool_]:
+        """Whether the grid station nearest each (wrapped) station is a limit station."""
+        lim = self._limit_on_grid()
+        if not lim.any():
+            return np.zeros(s_mod.shape, dtype=bool)
+        idx = np.mod(np.rint(s_mod / (self._l_ref / self._n)).astype(int), self._n)
+        return lim[idx]
+
+    def note_limits(
+        self,
+        station_m: FloatArray,
+        length_m: float,
+        clearance_m: FloatArray,
+        steering_rad: FloatArray,
+        clearance_limit_m: float,
+        steering_limit_rad: float,
+        lead_m: float,
+    ) -> int:
+        """Mark the limit stations from one trusted (not doubtful) lap's samples. A sample is at
+        the limit when its plan clearance is under `clearance_limit_m` or `|steering|` is at or
+        past `steering_limit_rad` (either check off when its limit is not finite or not
+        positive). A station within the margin window (0.25 m either side) of such a sample, or
+        up to `lead_m` before one, is a limit station; a station the lap passed with no limit
+        sample there is released; a station without samples keeps its mark. Returns how many
+        stations are marked after the lap."""
+        n = self._n
+        if n == 0 or not (length_m > 0.0) or station_m.shape[0] == 0:
+            return int(self._limit_on_grid().sum())
+        if self._limit.size != n:
+            self._limit = np.zeros(n, dtype=bool)
+        s = np.mod(station_m * (self._l_ref / length_m), self._l_ref)
+        at = np.zeros(s.shape, dtype=bool)
+        if math.isfinite(clearance_limit_m) and clearance_limit_m > 0.0:
+            with np.errstate(invalid="ignore"):
+                at |= np.isfinite(clearance_m) & (clearance_m < clearance_limit_m)
+        if math.isfinite(steering_limit_rad) and steering_limit_rad > 0.0:
+            with np.errstate(invalid="ignore"):
+                at |= np.isfinite(steering_rad) & (np.abs(steering_rad) >= steering_limit_rad)
+        ok = np.isfinite(s)
+        s, at = s[ok], at[ok]
+        h = self._l_ref / n
+        half = MARGIN_WINDOW_HALF_M
+        seen = np.zeros(n, dtype=bool)
+        hit = np.zeros(n, dtype=bool)
+        for j in range(n):
+            d = np.abs(np.mod(s - j * h + 0.5 * self._l_ref, self._l_ref) - 0.5 * self._l_ref)
+            near = d <= half + 1e-9
+            if near.any():
+                seen[j] = True
+                hit[j] = bool(at[near].any())
+        lead = np.zeros(n, dtype=bool)
+        if lead_m > 0.0:
+            for j in np.flatnonzero(hit):
+                lead |= self.stations_before(j * h, lead_m)
+        self._limit = np.where(seen, hit, self._limit) | lead
+        return int(self._limit.sum())
 
     # -- zones -----------------------------------------------------------------------------
 
@@ -700,7 +782,8 @@ class StationSet:
             b = np.interp(s_mod, np.arange(self._n + 1) * (self._l_ref / self._n), ext)
             bound = np.where(in_zone, np.minimum(b, zone_cap), b)
         else:
-            bound = np.where(in_zone, np.minimum(safe, zone_cap), safe + explore_dv_mps)
+            explore = np.where(self._limit_at(s_mod), 0.0, explore_dv_mps)
+            bound = np.where(in_zone, np.minimum(safe, zone_cap), safe + explore)
         if self.zone_floor_mode == "cap_wins":
             # owner decision 5: in a zone the cap wins, below the floor is a hold (0), never a raise
             lifted = np.maximum(bound, self.floor_mps)
@@ -757,6 +840,7 @@ class StationSet:
         stay). The K7 bound goes with them (it restarts at the next stored lap's cap)."""
         self._b = np.zeros(0)
         self._halve_until = np.zeros(0)
+        self._limit = np.zeros(0, dtype=bool)
         self._laps = []
         self._v_safe = np.zeros(0)
         self._q = np.zeros(0)
@@ -878,6 +962,8 @@ class StationSet:
         data["bound_mode"] = np.array([BOUND_MODES.index(self.bound_mode)], dtype=float)
         data["margin_bound"] = self._b.astype(float)
         data["margin_halve_until"] = self._halve_until.astype(float)
+        # optional in format 2 (2026-12-07): the limit stations
+        data["limit"] = self._limit.astype(float)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         with tmp.open("wb") as f:
@@ -895,6 +981,8 @@ class StationSet:
             if version >= 2:
                 out._b = np.asarray(z["margin_bound"], dtype=np.float64)
                 out._halve_until = np.asarray(z["margin_halve_until"], dtype=np.float64)
+                if "limit" in z.files:
+                    out._limit = np.asarray(z["limit"], dtype=np.float64) > 0.5
             if math.isfinite(float(z["l_ref_m"][0])):
                 out.set_reference_length(float(z["l_ref_m"][0]))
             for i in range(int(z["n_laps"][0])):

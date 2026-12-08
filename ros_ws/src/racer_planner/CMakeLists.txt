@@ -132,6 +132,7 @@ if(BUILD_TESTING)
     test/test_lap_profile.cpp
     test/test_terminal_value.cpp
     test/test_mppi_costs.cpp
+    test/test_mppi_creep.cpp
     test/test_planner_logic.cpp
     test/test_sample_budget.cpp
     test/test_planner_properties.cpp

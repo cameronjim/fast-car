@@ -103,6 +103,7 @@ def profile_argv(profile: dict[str, str], models_dir: str) -> tuple[list[str], d
         "dynamics_mlp_float32",
         "recovery_enabled",
         "reset_on_brake",
+        "stall_fix",
     ):
         if key in p:
             argv.append(_flag(key.replace("_", "-"), p.pop(key)))

@@ -37,6 +37,9 @@ uint8 FINAL_MEAN=0
 uint8 FINAL_FALLBACK=1
 # Every sample collided: the least bad one, speed 0.
 uint8 FINAL_ALL_COLLIDE=2
+# Standing won the stand or move choice; a collision free moving sample at the speed floor
+# (planner parameter creep_on_tie).
+uint8 FINAL_CREEP=3
 uint8 final_sequence
 # The cost terms of the final sequence, float32, fixed order:
 #   0 progress, 1 collision, 2 clearance, 3 boundary, 4 lateral, 5 smoothness, 6 steer_rate,

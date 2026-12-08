@@ -1731,6 +1731,21 @@ def test_recovery_enabled_default_passes_nothing_and_false_turns_it_off(monkeypa
     assert c["recovery_enabled"] == "true"  # an explicit argument wins over the profile
 
 
+# stall_fix (car 2026-12-07 layout 2): off by default without a parameter, true adds the two.
+def test_stall_fix_default_passes_nothing_and_true_turns_both_switches_on(monkeypatch) -> None:
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    assert _declared_context("none").launch_configurations["stall_fix"] == "false"
+    q = _flat_params(_planner_of(m._make_actions(_context())))
+    assert "creep_on_tie" not in q and "soft_room_fraction" not in q
+    q = _flat_params(_planner_of(m._make_actions(_context(stall_fix="true"))))
+    assert q["creep_on_tie"] is True
+    assert q["soft_room_fraction"] == m.STALL_FIX_ROOM_FRACTION
+    assert m.stall_fix_parameters(False) == {}
+    with pytest.raises(RuntimeError):
+        m._make_actions(_context(stall_fix="yes"))
+
+
 def test_recovery_enabled_refuses_a_bad_value(monkeypatch) -> None:
     m = _module()
     monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)

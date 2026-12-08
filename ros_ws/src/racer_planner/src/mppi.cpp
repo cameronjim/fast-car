@@ -57,6 +57,8 @@ MppiSolver::MppiSolver(const MppiParams& params, const DynamicsModel& model,
       scratch_(static_cast<std::size_t>(capacity_)),
       hit_(static_cast<std::size_t>(capacity_)),
       cls_(static_cast<std::size_t>(capacity_)),
+      clear_(static_cast<std::size_t>(capacity_)),
+      creep_(static_cast<std::size_t>(horizon_)),
       u_new_(static_cast<std::size_t>(horizon_)),
       probe_(static_cast<std::size_t>(horizon_)),
       plan_(static_cast<std::size_t>(horizon_) + 1) {
@@ -73,11 +75,17 @@ void MppiSolver::set_samples(int n) { samples_ = std::min(std::max(n, kMinSample
 
 void MppiSolver::reset() {
   first_ = true;
+  room_m_ = std::numeric_limits<double>::quiet_NaN();
   std::fill(u_.begin(), u_.end(), Control{});
 }
 
 MppiSolver::Ctx MppiSolver::make_ctx(const SolveInput& in) const {
   Ctx ctx;
+  ctx.d_soft_base_m = p_.d_soft_base_m;
+  if (p_.soft_room_fraction > 0.0 && std::isfinite(room_m_)) {
+    ctx.d_soft_base_m =
+        std::min(p_.d_soft_base_m, std::max(p_.soft_base_min_m, p_.soft_room_fraction * room_m_));
+  }
   const double c = std::isfinite(in.confidence) ? clamp_double(in.confidence, 0.0, 1.0) : 0.0;
   ctx.use_track = c > 0.0 && in.track != nullptr && in.track->valid();
   ctx.c = ctx.use_track ? c : 0.0;
@@ -287,7 +295,7 @@ double MppiSolver::evaluate(const SolveInput& in, const Ctx& ctx, const Control*
       if (poses == nullptr) break;
       continue;
     }
-    const double d_soft = p_.d_soft_base_m + p_.t_headway_s * (alpha_step * s.v);
+    const double d_soft = ctx.d_soft_base_m + p_.t_headway_s * (alpha_step * s.v);
     if (clearance < d_soft) {
       const double e = d_soft - clearance;
       j_clear += e * e * dt;
@@ -507,6 +515,49 @@ SpeedLimiter MppiSolver::limiter_of(const SolveInput& in, const Ctx& ctx, const 
                                                            : SpeedLimiter::kSampleChoice;
 }
 
+bool MppiSolver::try_creep(const SolveInput& in, const Ctx& ctx, double v_cap, CostBreakdown* pbd) {
+  const int T = horizon_;
+  const int N = samples_;
+  const double v_creep = snap_speed(p_.speed_floor_mps, p_.speed_floor_mps, v_cap);
+  if (!(v_creep > 0.0)) return false;
+  // The creep_candidates cheapest collision free moving samples, cheapest first (insertion into a
+  // short sorted list; index order breaks ties, so the choice is the same for any thread count).
+  const int want = std::min(std::max(p_.creep_candidates, 1), kMaxCreepCandidates);
+  int idx[kMaxCreepCandidates];
+  int n = 0;
+  for (int k = 0; k < N; ++k) {
+    if (hit_[k] || !cls_[k]) continue;
+    if (n == want && !(cost_[k] < cost_[idx[n - 1]])) continue;
+    int pos = n < want ? n++ : n - 1;
+    while (pos > 0 && cost_[k] < cost_[idx[pos - 1]]) {
+      idx[pos] = idx[pos - 1];
+      --pos;
+    }
+    idx[pos] = k;
+  }
+  double j_best = 1e300;
+  int chosen = -1;
+  CostBreakdown bd;
+  for (int i = 0; i < n; ++i) {
+    const Control* vk = &v_[static_cast<std::size_t>(idx[i]) * T];
+    for (int t = 0; t < T; ++t) creep_[t] = Control{v_creep, vk[t].steering_cmd};
+    const double j = evaluate(in, ctx, creep_.data(), &bd, nullptr);
+    if (!std::isfinite(j) || bd.collided || !(bd.min_clearance_m >= p_.creep_min_clearance_m) ||
+        !(bd.progress_m >= p_.creep_min_progress_m)) {
+      continue;
+    }
+    if (j < j_best) {
+      j_best = j;
+      chosen = idx[i];
+    }
+  }
+  if (chosen < 0) return false;
+  const Control* vc = &v_[static_cast<std::size_t>(chosen) * T];
+  for (int t = 0; t < T; ++t) u_new_[t] = Control{v_creep, vc[t].steering_cmd};
+  evaluate(in, ctx, u_new_.data(), pbd, plan_.data());
+  return true;
+}
+
 SolveOutput MppiSolver::solve(const SolveInput& in) {
   const int T = horizon_;
   const int N = samples_;
@@ -535,6 +586,7 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
       }
       cost_[k] = j;
       hit_[k] = bd.collided ? 1 : 0;
+      clear_[k] = bd.min_clearance_m;
     }
   };
   if (pool_)
@@ -597,6 +649,12 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
     if (out.clean_move > 0) out.best_move_cost = best_move;
     if (out.clean_still > 0) out.best_still_cost = best_still;
     const unsigned char best_class = best_move + p_.move_margin < best_still ? 1 : 0;
+    // soft_room_fraction: the room a clean moving sample kept, for the next solve's margin.
+    double room = -1.0;
+    for (int k = 0; k < N; ++k) {
+      if (!hit_[k] && cls_[k] && std::isfinite(clear_[k])) room = std::max(room, clear_[k]);
+    }
+    out.room_m = room >= 0.0 ? room : std::numeric_limits<double>::quiet_NaN();
     int in_class = 0;
     double j_min_c = 1e300;
     int best_clean = -1;  // the cheapest collision free sample of the chosen class
@@ -643,6 +701,12 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
       out.final_sequence = FinalSequence::kFallback;
       evaluate(in, ctx, u_new_.data(), &pbd, plan_.data());
     }
+    if (best_class == 0 && out.clean_move > 0 && p_.creep_on_tie) {
+      if (try_creep(in, ctx, v_cap, &pbd)) {
+        out.creep = true;
+        out.final_sequence = FinalSequence::kCreep;
+      }
+    }
   }
   if (out.all_collide) evaluate(in, ctx, u_new_.data(), &pbd, plan_.data());
   out.cmd = u_new_[0];
@@ -656,11 +720,15 @@ SolveOutput MppiSolver::solve(const SolveInput& in) {
     double sum = 0.0;
     for (int t = 0; t < n; ++t) sum += u_new_[t].speed_cmd;
     out.plan_speed_mps = sum / n;
+    // A creep plan is the floor on every step; the mean of n equal values can round under it.
+    if (out.creep) out.plan_speed_mps = std::max(out.plan_speed_mps, p_.speed_floor_mps);
   }
   out.plan_progress_m = pbd.progress_m;
   out.plan_min_clearance_m = pbd.min_clearance_m;
   out.final_cost = pbd;
   out.speed_limiter = limiter_of(in, ctx, pbd, out.plan_speed_mps, v_cap);
+  out.soft_base_used_m = ctx.d_soft_base_m;
+  room_m_ = out.room_m;
   // Warm start: advance the sequence by tick_s / dt of a model step with linear interpolation,
   // the last value held.
   const double f = clamp_double(p_.tick_s / model_.dt(), 0.0, 1.0);

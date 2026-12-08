@@ -525,9 +525,9 @@ class MppiPlannerNode : public rclcpp::Node {
                                    "and last_layer).");
     ad.bias_max_mps2 = declare_double("adaptation_bias_max_mps2", ad.bias_max_mps2, 0.0, 1.0,
                                       "Hard limit of |bias| of the speed correction (m/s^2).");
-    ad.gain_max = declare_double("adaptation_gain_max", ad.gain_max, 0.0, 0.05,
-                                 "Hard limit of |gain| of the speed correction (PLAN_PNP2 P7: at "
-                                 "most 5 percent).");
+    ad.gain_max = declare_double("adaptation_gain_max", ad.gain_max, 0.0, 0.15,
+                                 "Hard limit of |gain| of the speed correction (default 0.05, "
+                                 "PLAN_PNP2 P7; up to 0.15 for the 2026-12-08 cap sweep only).");
     ad.decay_tau_s = declare_double("adaptation_decay_tau_s", ad.decay_tau_s, 0.0, 10.0,
                                     "Outside its support the speed correction decays toward "
                                     "nominal with this time constant (s); 0: no decay.");

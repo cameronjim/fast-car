@@ -4,9 +4,10 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { ApiError, type Options } from "./api";
+import type { Options } from "./api";
 import { useApp } from "./ctx";
 import { toApiError } from "./feedback";
+import { overrideMemory, overridePrompt, type OverrideFields } from "./override";
 import { ActionButton, Card, SkeletonCard, StateBadge } from "./ui";
 import { driveBlocked, driveState, modeMatches } from "./view";
 
@@ -18,20 +19,23 @@ export type DriveBody = Parameters<ReturnType<typeof useApp>["api"]["startDrive"
  */
 export function useDriveStarter() {
   const c = useApp();
-  const [override, setOverride] = useState(false);
-  const [reason, setReason] = useState("");
-  const [needsOverride, setNeedsOverride] = useState<string | null>(null);
+  // The tick, reason and refusal live in `overrideMemory`, not in this component: a tab switch
+  // unmounts it, and losing them made every start after a Logs visit go out without the override.
+  const mem = overrideMemory;
+  const [, rerender] = useState(0);
+  const changed = () => rerender((n) => n + 1);
 
-  const guard = async <T,>(fn: (o: { override: boolean; override_reason: string }) => Promise<T>): Promise<T> => {
-    if (override && !reason.trim()) throw new ApiError("Give a reason to override", 400, null);
+  const guard = async <T,>(fn: (o: OverrideFields) => Promise<T>): Promise<T> => {
+    const o = mem.fields();
     try {
-      const r = await fn({ override, override_reason: override ? reason : "" });
-      setNeedsOverride(null);
-      setOverride(false);
+      const r = await fn(o);
+      mem.accepted();
+      changed();
       return r;
     } catch (e) {
       const err = toApiError(e);
-      setNeedsOverride(err.body?.overridable ? err.message : null);
+      mem.refused(err.message, !!err.body?.overridable);
+      changed();
       throw e;
     }
   };
@@ -39,18 +43,36 @@ export function useDriveStarter() {
   const drive = (label: string, body: DriveBody) =>
     guard((o) => c.runOp({ kind: "drive-start", title: `Starting ${label}`, target: body.mode }, () => c.api.startDrive({ ...body, ...o })));
 
-  const panel = needsOverride ? (
+  // Offered before the first press when a required check is not green, and after any refusal the
+  // agent marks overridable.
+  const prompt = overridePrompt(mem.refusal, c.status);
+  const panel = prompt ? (
     <div class="override" role="alert">
       <div class="override-head">
-        <b>Checks failed</b>
-        <span class="muted">{needsOverride}</span>
+        <b>{mem.refusal ? "Checks failed" : "Checks not all green"}</b>
+        <span class="muted">{prompt}</span>
       </div>
       <label class="check">
-        <input type="checkbox" checked={override} onChange={(e) => setOverride(e.currentTarget.checked)} />
+        <input
+          type="checkbox"
+          checked={mem.override}
+          onChange={(e) => {
+            mem.override = e.currentTarget.checked;
+            changed();
+          }}
+        />
         Override (logged)
       </label>
-      {override && (
-        <input placeholder="Reason" value={reason} onInput={(e) => setReason(e.currentTarget.value)} aria-label="Override reason" />
+      {mem.override && (
+        <input
+          placeholder="Reason"
+          value={mem.reason}
+          onInput={(e) => {
+            mem.reason = e.currentTarget.value;
+            changed();
+          }}
+          aria-label="Override reason"
+        />
       )}
     </div>
   ) : null;

@@ -152,9 +152,11 @@ struct MppiParams {
   // is well clear (BLOCKED below the speed floor, a cost tie and not a block).
   //
   // creep_on_tie: when the stand or move choice picks standing but collision free moving samples
-  // exist, the creep_candidates cheapest of them are re-timed to the speed floor on every step and
+  // exist, the creep_candidates cheapest of them are re-timed (the speed floor over plan_window_s,
+  // then the sample's own speed capped at the floor, so a sample that stops late still stops) and
   // rolled out again; the cheapest that does not collide, keeps at least creep_min_clearance_m on
-  // every step and makes at least creep_min_progress_m of progress becomes the plan
+  // every step, makes at least creep_min_progress_m of progress and (with a gate table) whose first
+  // command the predicted safety gate would neither brake nor hold latched becomes the plan
   // (FinalSequence::kCreep). If none qualifies, or the cap is under the floor, the plan stands as
   // before. Every sample colliding stays kAllCollide, and the hard margin d_hard_m, the footprint
   // and safety_node are unchanged.

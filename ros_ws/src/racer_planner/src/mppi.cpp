@@ -535,12 +535,37 @@ bool MppiSolver::try_creep(const SolveInput& in, const Ctx& ctx, double v_cap, C
     }
     idx[pos] = k;
   }
+  // The re-timing: the floor over the plan window (so the plan moves), then the sample's own
+  // speed capped at the floor. A clean moving sample may slow or stop late in the horizon; holding
+  // the floor to the end would run it on past where it stops and into a wall it never reaches.
+  const int win =
+      std::min(T, std::max(1, static_cast<int>(std::lround(p_.plan_window_s / model_.dt()))));
+  auto retime = [&](const Control* vk, Control* out) {
+    for (int t = 0; t < T; ++t) {
+      const double v = t < win ? v_creep : std::min(vk[t].speed_cmd, v_creep);
+      out[t] = Control{v, vk[t].steering_cmd};
+    }
+  };
+  // A creep the safety gate would brake (or hold latched) is no way forward: with a gate table the
+  // command sent now must keep the predicted in-path distance at or over min_forward_clearance_m
+  // and its time to collision over ttc_warning_s (the latch's release line), judged at the larger
+  // of the creep speed and the wheel speed (gate_predictor.hpp). The gate itself is unchanged.
+  const bool gate_ok =
+      in.gate != nullptr && in.gate->valid() && gate_limits_are_usable(in.gate->limits());
+  const double v_judge = std::max(v_creep, std::max(0.0, in.wheel_speed_mps));
+  auto gate_passes = [&](double steering) {
+    if (!gate_ok) return true;
+    const GateLimits& lim = in.gate->limits();
+    const double d = in.gate->distance(steering) - ctx.gate_travel_m;
+    return d >= lim.min_forward_clearance_m && d / v_judge > lim.ttc_warning_s;
+  };
   double j_best = 1e300;
   int chosen = -1;
   CostBreakdown bd;
   for (int i = 0; i < n; ++i) {
     const Control* vk = &v_[static_cast<std::size_t>(idx[i]) * T];
-    for (int t = 0; t < T; ++t) creep_[t] = Control{v_creep, vk[t].steering_cmd};
+    if (!gate_passes(vk[0].steering_cmd)) continue;
+    retime(vk, creep_.data());
     const double j = evaluate(in, ctx, creep_.data(), &bd, nullptr);
     if (!std::isfinite(j) || bd.collided || !(bd.min_clearance_m >= p_.creep_min_clearance_m) ||
         !(bd.progress_m >= p_.creep_min_progress_m)) {
@@ -552,8 +577,7 @@ bool MppiSolver::try_creep(const SolveInput& in, const Ctx& ctx, double v_cap, C
     }
   }
   if (chosen < 0) return false;
-  const Control* vc = &v_[static_cast<std::size_t>(chosen) * T];
-  for (int t = 0; t < T; ++t) u_new_[t] = Control{v_creep, vc[t].steering_cmd};
+  retime(&v_[static_cast<std::size_t>(chosen) * T], u_new_.data());
   evaluate(in, ctx, u_new_.data(), pbd, plan_.data());
   return true;
 }

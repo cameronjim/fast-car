@@ -7,6 +7,7 @@
 #include <limits>
 #include <vector>
 
+#include "gate_test_support.hpp"
 #include "racer_planner/mppi.hpp"
 #include "test_support.hpp"
 
@@ -107,7 +108,16 @@ TEST(MppiCreep, OnTheTieCreepsAtTheFloorAlongACleanMovingSample) {
   EXPECT_EQ(out.final_sequence, FinalSequence::kCreep);
   EXPECT_FALSE(out.all_collide);
   EXPECT_DOUBLE_EQ(out.cmd.speed_cmd, kFloor);
-  for (const Control& c : s.mean_sequence()) EXPECT_DOUBLE_EQ(c.speed_cmd, kFloor);
+  // The floor over the plan window, then never above it (the sample's own speed, capped).
+  const int win = static_cast<int>(std::lround(p.plan_window_s / e.dyn.dt_s));
+  const std::vector<Control>& seq = s.mean_sequence();
+  for (int t = 0; t < static_cast<int>(seq.size()); ++t) {
+    if (t < win) {
+      EXPECT_DOUBLE_EQ(seq[t].speed_cmd, kFloor) << t;
+    } else {
+      EXPECT_LE(seq[t].speed_cmd, kFloor) << t;
+    }
+  }
   EXPECT_GE(out.plan_speed_mps, kFloor);  // the drivability monitor sees a moving plan
   EXPECT_GE(out.plan_min_clearance_m, p.creep_min_clearance_m);
   EXPECT_GE(out.plan_progress_m, p.creep_min_progress_m);
@@ -116,6 +126,34 @@ TEST(MppiCreep, OnTheTieCreepsAtTheFloorAlongACleanMovingSample) {
   CostBreakdown bd;
   s.evaluate_sequence(in, s.mean_sequence().data(), &bd);
   EXPECT_DOUBLE_EQ(bd.total, out.final_cost.total);
+}
+
+// The layout 2 sim stall: the clean moving samples slow down before a wall late in the horizon.
+// Held at the floor to the end they hit it, so a creep re-timed that way never qualified and the
+// car stood. With the sample's own (capped) speed after the plan window, a wall ahead that the
+// floor would reach by the horizon's end still leaves a creep.
+TEST(MppiCreep, ACreepFollowsASampleThatStopsBeforeAWallLateInTheHorizon) {
+  bool found = false;
+  for (double x = 0.3; x <= 1.5 && !found; x += 0.05) {
+    Env e;
+    std::vector<PointXY> pts = walls_along(0.5, -0.5);
+    const std::vector<PointXY> across = wall_across(x);
+    pts.insert(pts.end(), across.begin(), across.end());
+    e.set_points(pts);
+    MppiParams p = standing_wins();
+    p.creep_on_tie = true;
+    auto s = e.solver(p);
+    const SolveInput in = e.input(0.0);
+    const SolveOutput out = s.solve(in);
+    if (!out.creep) continue;
+    EXPECT_FALSE(out.final_cost.collided) << x;
+    std::vector<Control> held = s.mean_sequence();
+    for (Control& c : held) c.speed_cmd = kFloor;
+    CostBreakdown bd;
+    const double j = s.evaluate_sequence(in, held.data(), &bd);
+    found = !std::isfinite(j) || bd.collided;
+  }
+  EXPECT_TRUE(found);
 }
 
 TEST(MppiCreep, ACreepThatWouldPassCloserThanItsClearanceStands) {
@@ -203,6 +241,39 @@ TEST(MppiCreep, TheCreepChoiceIsTheSameForAnyThreadCount) {
     EXPECT_EQ(a.cmd.speed_cmd, b.cmd.speed_cmd);
     EXPECT_EQ(a.cmd.steering_cmd, b.cmd.steering_cmd);
   }
+}
+
+// The layout 2 sim, second stall: a creep the safety gate brakes. The planner's rollouts are clean
+// (the distance field holds only the side walls), but the gate's scan has a wall just past the
+// bumper: every creep would be braked (or held latched) by safety_node, so the plan stands. With
+// the gate's wall far away the same tie creeps.
+TEST(MppiCreep, NoCreepTheSafetyGateWouldBrake) {
+  const GateConfig cfg = test::binding_gate();
+  auto run = [&](double bumper_to_wall_m) {
+    Env e;
+    e.set_points(walls_along(0.5, -0.5));
+    GateTable table(cfg.geometry, cfg.limits);
+    const double x_head =
+        bumper_to_wall_m - cfg.geometry.lidar_mount_x_m + cfg.geometry.body_front_x_m;
+    test::ScanData scan = test::scan_of(cfg.geometry, test::wall_across_road(x_head));
+    table.build(scan.view());
+    MppiParams p = standing_wins();
+    p.creep_on_tie = true;
+    auto s = e.solver(p);
+    SolveInput in = e.input(0.0);
+    in.gate = &table;
+    in.wheel_speed_mps = 0.0;
+    return s.solve(in);
+  };
+  // Inside the release line at the floor: kFloor * ttc_warning_s, and at least the clearance.
+  const double near_m =
+      0.5 * std::max(cfg.limits.min_forward_clearance_m, kFloor * cfg.limits.ttc_warning_s);
+  const SolveOutput near = run(near_m);
+  EXPECT_FALSE(near.creep);
+  EXPECT_LT(near.plan_speed_mps, kFloor);
+  const SolveOutput far = run(5.0);
+  EXPECT_TRUE(far.creep);
+  EXPECT_DOUBLE_EQ(far.cmd.speed_cmd, kFloor);
 }
 
 TEST(MppiRoom, OffTheSoftBaseIsTheParameter) {

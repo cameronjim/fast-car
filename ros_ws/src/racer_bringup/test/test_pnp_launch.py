@@ -125,6 +125,7 @@ def test_argument_defaults() -> None:
         "lap_descriptor_bundle": "",
         "dynamics_adaptation": "false",
         "recovery_enabled": "true",
+        "stall_fix": "false",
         "dynamics_fast_mlp": "false",
         "dynamics_mlp_float32": "false",
         "learned_confidence": "false",

@@ -148,7 +148,34 @@ What this shows:
 
 ## 5. Sim reproduction
 
-SIM_RESULTS
+Two reproductions, both with the prototype stack.
+
+**Open loop:** `tools/pnp_replay.py`, the real planner on the recorded scans and tracks
+(above). It reproduces both C stops and A's stop at the recorded moments.
+
+**Closed loop:** the reconstructed maps as the sim world (`--track map`), the whole
+prototype stack (`--pnp-profile prototype`: net trackperc-v2, dyn-v0.11 fast float32, D v1
+K6 on the lap oracle, recovery off), dyn-v0.11 plant, sim time, clockwise:
+
+| Sim world | Result |
+|---|---|
+| layout 1 (control) | 4 laps, 6.19 / 5.29 / 4.92 / 4.48 s, min body clearance 0.22 m, 0 contacts. This matches the car on layout 1 (4.4 to 4.7 s, 0.22 to 0.28 m). |
+| layout 2 | 0 laps. Drove 1.96 m, then BLOCKED below speed floor for the rest of the run (1080 of 1263 ticks, every one reason 2), stopped 21.5 s, 0 contacts, min body clearance 0.24 m. Net track confidence was 0.96 mean, min plan clearance 0.11 m. |
+
+So the sim shows what the car did: confident perception, the car well clear of every wall,
+and the planner choosing to stand at the first inward bend. It's a planner cost and geometry
+problem that reproduces off the car, so fixes can be judged in sim before a car session.
+
+To rerun (ros-dev image, one container; the bundles mounted at `/workspace/data/pnp/models`):
+
+    python3 tests/l5_reactive_bench/track_family_runner.py --driver pnp --pnp-profile prototype \
+        --plant-bundle /workspace/data/pnp/models/dyn-v0.11-2026-12-01 --car params --sim-time \
+        --reverse --track map \
+        --track-params-json '{"map_yaml": "tests/l5_track_family/maps/layout2-2026-12-07.yaml"}' \
+        --stop-after-laps 4 --duration 300 --stall-s 20 --out result.json
+
+Layout 1 is the control: same command with `layout1-2026-12-07.yaml`. The geometric backend
+on layout 2 was not run in sim (the car run D already shows its broken track).
 
 ## 6. Candidate fixes and what they cost
 

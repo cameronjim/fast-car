@@ -320,6 +320,40 @@ class LapMemoryNode(Node):
             0.1,
             20.0,
         )
+        # 2026-12-07: the reference after a doubtful lap 1, and the limit stations.
+        late_reference = bool(
+            self.declare_parameter(
+                "late_reference",
+                _DEFAULTS.late_reference,
+                ParameterDescriptor(
+                    description="D v1: when lap 1 is doubtful, the first lap that closes cleanly "
+                    "sets the station set's reference (false: no lap is stored for the run)."
+                ),
+            ).value
+        )
+        limit_clear = declare(
+            "limit_clearance_m",
+            _DEFAULTS.limit_clearance_m,
+            "D v1: plan clearance under this marks a limit station (no exploration there; 0: "
+            "off), metres.",
+            0.0,
+            1.0,
+        )
+        limit_steer = declare(
+            "limit_steering_fraction",
+            _DEFAULTS.limit_steering_fraction,
+            "D v1: |steering| at or past this share of vehicle_params steering.max_angle_rad "
+            "marks a limit station (0: off).",
+            0.0,
+            1.0,
+        )
+        limit_lead = declare(
+            "limit_lead_m",
+            _DEFAULTS.limit_lead_m,
+            "D v1: stations this far before a limit sample are limit stations too, metres.",
+            0.0,
+            3.0,
+        )
         station_uncertainty = bool(
             self.declare_parameter(
                 "station_uncertainty",
@@ -678,6 +712,11 @@ class LapMemoryNode(Node):
             value_laps=int(value_laps),
             value_end_speed=value_end_speed,
             memory_proposals=memory_proposals,
+            late_reference=late_reference,
+            limit_clearance_m=float(limit_clear),
+            limit_steering_fraction=float(limit_steer),
+            limit_lead_m=float(limit_lead),
+            max_steering_rad=self._vehicle.max_steering_rad,
             gate=gate if lap_source == "start_scan" or external else None,
             external=(
                 ExternalConfig(

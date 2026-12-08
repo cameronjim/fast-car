@@ -155,6 +155,19 @@ class LapConfig:
     #: PLAN_PNP2 P6 memory proposals (owner decision 4): publish the fastest value lap's commands
     #: per station (`u_speed_mps`, `u_steering_rad`) so the planner can seed samples from them.
     memory_proposals: bool = False
+    #: 2026-12-07: when lap 1 is doubtful and set no station set reference, the first lap that
+    #: closes cleanly takes the gate's reference (D v1 and observe; D v0 unchanged). False is the
+    #: behaviour before it: no lap was ever stored for the rest of the run.
+    late_reference: bool = True
+    #: 2026-12-07 limit stations (see station_set.py): plan clearance under this, metres, or
+    #: |steering| at or past `limit_steering_fraction` of `max_steering_rad` marks a station at
+    #: the car's limit, and `limit_lead_m` before it; no exploration there. 0 (or a NaN
+    #: `max_steering_rad`) turns a check off. `max_steering_rad` comes from vehicle_params
+    #: steering.max_angle_rad (the node fills it from the generated binding).
+    limit_clearance_m: float = 0.15
+    limit_steering_fraction: float = 0.9
+    max_steering_rad: float = math.nan
+    limit_lead_m: float = 0.5
 
     def __post_init__(self) -> None:
         if self.lap_source not in LAP_SOURCES:
@@ -190,6 +203,12 @@ class LapConfig:
                 raise ValueError(f"{name} must be finite and positive, got {x}")
         if self.ttc_warning_zone_laps < 0:
             raise ValueError("ttc_warning_zone_laps must not be negative")
+        if not (self.limit_clearance_m >= 0.0 and self.limit_lead_m >= 0.0):
+            raise ValueError("limit_clearance_m and limit_lead_m must not be negative")
+        if not (0.0 <= self.limit_steering_fraction <= 1.0):
+            raise ValueError("limit_steering_fraction must be in [0, 1]")
+        if not (math.isnan(self.max_steering_rad) or self.max_steering_rad > 0.0):
+            raise ValueError("max_steering_rad must be positive (or NaN: no steering check)")
         if self.value_laps < 0:
             raise ValueError("value_laps must not be negative")
         if not (
@@ -320,7 +339,12 @@ class LapMemory:
         self._last_sample_t = -math.inf
         self._recent: deque[tuple[float, float]] = deque(maxlen=RECENT_SAMPLES)  # station, speed
         self._low_clearance = False
-        self._pending_zones: list[tuple[float, float, str]] = []
+        self._pending_zones: list[tuple[float, float, str, int]] = []  # station, speed, why, lap
+        #: The lap whose clean closure set the station set's reference after a doubtful lap 1
+        #: (`late_reference`), -1 when lap 1 set it or none was set.
+        self.late_reference_lap = -1
+        #: How many grid stations are limit stations after the last closure.
+        self.limit_stations = 0
         self._timing_events = 0
         self._zone_count = 0
         self._gate_t1 = math.nan  # lap-1 closure time of the start-scan gate
@@ -578,7 +602,7 @@ class LapMemory:
         self._zone_count += 1
         self._lap_cautions.append(float(s))
         if self.station_set.add_zone(s, speed, self.lap_in_progress, reason, hold_laps) is None:
-            self._pending_zones.append((s, speed, reason))
+            self._pending_zones.append((s, speed, reason, self.lap_in_progress))
 
     def _close_station_lap(self, crossing: GateCrossing) -> LapResult:
         assert self.gate is not None
@@ -604,8 +628,25 @@ class LapMemory:
             self._gate_t1 = crossing.t_cross_s
             if math.isfinite(self.gate.l_ref_m):
                 self.station_set.set_reference_length(self.gate.l_ref_m)
-            for s, v, why in self._pending_zones:
+            for s, v, why, _lap in self._pending_zones:
                 self.station_set.add_zone(s, v, 1, why)
+            self._pending_zones = []
+        elif (
+            self.cfg.late_reference
+            and self.cfg.lap_mode != "v0"
+            and not crossing.missed
+            and not math.isfinite(self.station_set.l_ref_m)
+            and math.isfinite(self.gate.l_ref_m)
+        ):
+            # A doubtful lap 1 (2026-12-07: the camera matched the standing reference a metre
+            # early) set no reference, and without one no later lap was ever stored: the cap held
+            # at the lap-1 cap for the whole run. The first lap that closes cleanly takes the
+            # gate's reference instead. Zones of the doubtful lap had untrusted stations and go.
+            self.station_set.set_reference_length(self.gate.l_ref_m)
+            self.late_reference_lap = crossing.lap_index
+            for s, v, why, lap in self._pending_zones:
+                if lap == crossing.lap_index:
+                    self.station_set.add_zone(s, v, lap, why)
             self._pending_zones = []
         stored = False
         reason = "doubtful" if crossing.missed else "unclean"
@@ -645,6 +686,7 @@ class LapMemory:
                 self.reset(why, lap=crossing.lap_index)
                 next_cap = self.schedule.cap_mps
                 stored, reason = False, "reset"
+        self._note_limits(crossing, record)
         self._update_margin_bound(crossing, record, stored)
         self.station_set.expire_zones(crossing.lap_index + 1)
         if self.cfg.bound_hold_after_doubtful:
@@ -681,6 +723,23 @@ class LapMemory:
             line_source=crossing.line_source,
             store_reason=reason,
             coverage=coverage,
+        )
+
+    def _note_limits(self, crossing: GateCrossing, record: LapRecord) -> None:
+        """2026-12-07: mark the stations this lap drove at the car's limit (no exploration there
+        on later laps). A doubtful closure marks nothing (its stations are not trusted)."""
+        ss = self.station_set
+        if crossing.missed or not math.isfinite(ss.l_ref_m) or not (crossing.length_m > 0.0):
+            return
+        steer_limit = self.cfg.limit_steering_fraction * self.cfg.max_steering_rad
+        self.limit_stations = ss.note_limits(
+            record.station_m,
+            crossing.length_m,
+            record.plan_clearance_m,
+            record.cmd_steering_rad,
+            self.cfg.limit_clearance_m,
+            steer_limit if self.cfg.limit_steering_fraction > 0.0 else math.nan,
+            self.cfg.limit_lead_m,
         )
 
     def _update_margin_bound(self, crossing: GateCrossing, record: LapRecord, stored: bool) -> None:
@@ -1092,6 +1151,10 @@ class LapMemory:
             out["not_stored"] = [
                 {"lap": lap, "reason": why} for lap, ok, why, _ in clean if not ok
             ][-10:]
+            # 2026-12-07: the lap that set the reference after a doubtful lap 1, and the limit
+            # stations (no exploration there)
+            out["late_reference_lap"] = self.late_reference_lap
+            out["limit_stations"] = self.limit_stations
             # PLAN_PNP2 P6: which laps the value comes from, and how many laps old the newest is
             # (1 while it updates every lap; it grows when Q is frozen or laps go unstored)
             value = self.station_set.value_lap_indices

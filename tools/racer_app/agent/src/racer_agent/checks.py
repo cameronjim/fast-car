@@ -282,6 +282,7 @@ class Report:
                     "level": c.level,
                     "detail": c.detail,
                     "required": c.required,
+                    "hard": c.hard,
                 }
                 for c in self.checks
             ],

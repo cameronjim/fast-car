@@ -53,6 +53,15 @@ def test_everything_healthy_is_green_and_ready():
     assert not report.hard_failures
 
 
+def test_status_says_which_checks_are_hard():
+    """The app offers the override before the first press; it must know which red checks no
+    override can pass (2026-12-07), so `hard` is in the status."""
+    report = ck.evaluate(snap(recorder_running=False, ros=ros(voltage=10.9)), T)
+    checks = {c["id"]: c for c in report.as_dict()["checks"]}
+    assert checks["recorder"]["hard"] is True and checks["recorder"]["level"] == ck.RED
+    assert checks["battery"]["hard"] is False and checks["battery"]["level"] == ck.AMBER
+
+
 @pytest.mark.parametrize(
     "volts,level",
     [

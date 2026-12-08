@@ -7,6 +7,8 @@ export interface Check {
   level: "green" | "amber" | "red";
   detail: string;
   required: boolean;
+  /** Never overridable when red (agent 2026-12-07; older agents leave it out). */
+  hard?: boolean;
 }
 
 /** A driving launch the app did not start (`docker exec ... ros2 launch` in a terminal). */

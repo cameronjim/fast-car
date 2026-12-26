@@ -1,6 +1,6 @@
 """Persistent action log: one JSON object per line.
 
-Every action a client asks for (and every refusal, override and guard action) is appended
+Every action a client asks for (and every refusal, warning and guard action) is appended
 here, so a session can be reconstructed afterwards. The file is capped: when it passes
 `max_bytes` the oldest half of the lines is dropped.
 """
@@ -32,8 +32,7 @@ class ActionLog:
         actor: str = "",
         detail: str = "",
         params: dict[str, Any] | None = None,
-        override: bool = False,
-        override_reason: str = "",
+        warnings: list[str] | None = None,
     ) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "ts": round(self._clock(), 3),
@@ -44,9 +43,8 @@ class ActionLog:
         }
         if params:
             entry["params"] = params
-        if override:
-            entry["override"] = True
-            entry["override_reason"] = override_reason
+        if warnings:
+            entry["warnings"] = warnings
         line = json.dumps(entry, separators=(",", ":"), sort_keys=True)
         with self._lock:
             with self.path.open("a", encoding="utf-8") as fh:

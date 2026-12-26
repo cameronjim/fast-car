@@ -60,6 +60,7 @@ class DriveBody(Body):
     profile: str = ""
     raceline: str = ""
     policy: str = ""
+    # Ignored: checks warn now. Declared because older app builds send them and extra is forbidden.
     override: bool = False
     override_reason: str = ""
     patrol: str = ""
@@ -102,6 +103,7 @@ class PerceptionBody(Body):
 
 
 class ParkBody(Body):
+    # Ignored, kept for older app builds (see DriveBody).
     override: bool = False
     override_reason: str = ""
 
@@ -325,7 +327,8 @@ def create_app(
 
     @guarded.post("/drive/start")
     def drive_start(body: DriveBody, actor: str = Depends(need_auth)) -> dict[str, Any]:
-        return ok(c.start_drive(actor=actor, **body.model_dump()))
+        fields = body.model_dump(exclude={"override", "override_reason"})
+        return ok(c.start_drive(actor=actor, **fields))
 
     @guarded.post("/drive/mark")
     def drive_mark(body: MarkBody, actor: str = Depends(need_auth)) -> dict[str, Any]:
@@ -333,7 +336,7 @@ def create_app(
 
     @guarded.post("/park/{name}")
     def park(name: str, body: ParkBody, actor: str = Depends(need_auth)) -> dict[str, Any]:
-        return ok(c.park_command(name, body.override, body.override_reason, actor))
+        return ok(c.park_command(name, actor))
 
     @guarded.post("/map/save")
     def map_save(body: MapBody, actor: str = Depends(need_auth)) -> dict[str, Any]:

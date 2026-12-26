@@ -1,7 +1,7 @@
 """Perception and the spiderbot patrol: whitelist, availability, preconditions, safety rules.
 
 The new buttons must not loosen anything: the spiderbot is a driving launch, so it goes through
-the same pre-drive gate, the same hard refusals (stack, recorder, disk) with no override, the
+the same pre-drive gate, the same hard refusals (stack, recorder, disk), the
 same STOP ALL, and perception (which drives nothing) is disabled with a reason when the GPU image
 is not on the car.
 """
@@ -291,12 +291,10 @@ def test_only_patrol_files_the_agent_found_are_offered(sb):
 # -- the safety rules did not loosen ------------------------------------------------------------
 
 
-def test_spiderbot_is_refused_without_a_recorder_even_with_an_override(sb):
+def test_spiderbot_is_refused_without_a_recorder(sb):
     sb.world.recorder = False
     with pytest.raises(ActionError, match="invariant 5") as exc:
-        sb.controller.start_drive(
-            "spiderbot", patrol="loop", override=True, override_reason="in a hurry"
-        )
+        sb.controller.start_drive("spiderbot", patrol="loop")
     assert exc.value.data["overridable"] is False
     assert not detached_execs(sb)
 
@@ -304,9 +302,7 @@ def test_spiderbot_is_refused_without_a_recorder_even_with_an_override(sb):
 def test_spiderbot_is_refused_when_the_stack_is_down_and_on_a_full_disk(sb):
     sb.world.free_gb = 2.0
     with pytest.raises(ActionError) as exc:
-        sb.controller.start_drive(
-            "spiderbot", patrol="loop", override=True, override_reason="x y z"
-        )
+        sb.controller.start_drive("spiderbot", patrol="loop")
     assert exc.value.data["overridable"] is False
     sb.world.free_gb = 100.0
     sb.controller.stop_stack()
@@ -316,14 +312,11 @@ def test_spiderbot_is_refused_when_the_stack_is_down_and_on_a_full_disk(sb):
     assert not detached_execs(sb)
 
 
-def test_spiderbot_amber_check_needs_an_override_with_a_reason(sb):
+def test_spiderbot_amber_check_warns_and_drives(sb):
     sb.world.free_gb = 10.0
-    with pytest.raises(ActionError, match="not all green"):
-        sb.controller.start_drive("spiderbot", patrol="loop")
-    sb.controller.start_drive(
-        "spiderbot", patrol="loop", override=True, override_reason="bench test"
-    )
-    assert sb.last_log()["override"] is True
+    result = sb.controller.start_drive("spiderbot", patrol="loop")
+    assert [w["id"] for w in result["warnings"]] == ["disk"]
+    assert sb.last_log()["warnings"]
 
 
 def test_stop_all_stops_a_spiderbot_patrol_and_leaves_perception_alone(sb):

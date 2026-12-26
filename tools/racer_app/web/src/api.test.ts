@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Api, ApiError, browserTokenStore, type TokenStore } from "./api";
+import { Api, ApiError, STOP_ATTEMPTS, browserTokenStore, timeoutMs, type TokenStore } from "./api";
 
 function memoryTokens(initial: string | null = null): TokenStore & { value: string | null } {
   const store = {
@@ -260,5 +260,61 @@ describe("browserTokenStore", () => {
     expect(store.get()).toBe("tok");
     store.clear();
     expect(store.get()).toBeNull();
+  });
+});
+
+describe("every call ends", () => {
+  const tokens = { get: () => "t", set: () => undefined, clear: () => undefined };
+  const never = () => new Promise<Response>(() => undefined);
+  const caught = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as ApiError);
+
+  it("has a time limit per route, above the agent's own waits", () => {
+    expect(timeoutMs("GET", "/api/log?limit=40")).toBe(6_000);
+    expect(timeoutMs("POST", "/api/stop")).toBe(5_000);
+    expect(timeoutMs("POST", "/api/drive/start")).toBe(45_000);
+    expect(timeoutMs("POST", "/api/stack/stop")).toBeGreaterThan(1_200_000);
+    expect(timeoutMs("POST", "/api/cameras/stop")).toBeGreaterThan(170_000);
+    expect(timeoutMs("POST", "/api/bags/delete")).toBe(60_000);
+  });
+
+  it("settles even when the fetch ignores the abort", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | null | undefined;
+    const api = new Api(tokens, (_i, init) => {
+      signal = init?.signal;
+      return never();
+    });
+    const got = caught(api.status());
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(await got).toMatchObject({ status: 0, timedOut: true, message: "the car did not answer in 6 s" });
+    expect(signal?.aborted).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("sends STOP three times when nothing answers, then gives up", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(never);
+    const got = caught(new Api(tokens, fetch).stopAll());
+    await vi.advanceTimersByTimeAsync(5_000 * STOP_ATTEMPTS);
+    expect(await got).toMatchObject({ status: 0 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("stops retrying STOP as soon as one gets through, and does not retry a refusal", async () => {
+    vi.useFakeTimers();
+    let n = 0;
+    const flaky = vi.fn(async () => {
+      if (++n === 1) throw new TypeError("Failed to fetch");
+      return new Response('{"ok":true}');
+    });
+    const ok = new Api(tokens, flaky).stopAll();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await ok).toMatchObject({ ok: true });
+    expect(flaky).toHaveBeenCalledTimes(2);
+    const refused = vi.fn(async () => new Response('{"error":"no"}', { status: 500 }));
+    expect(await caught(new Api(tokens, refused).stopAll())).toMatchObject({ status: 500 });
+    expect(refused).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 });

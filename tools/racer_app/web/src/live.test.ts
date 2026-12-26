@@ -181,3 +181,27 @@ describe("startLive", () => {
     expect(live.scan?.value.ranges.length).toBe(1);
   });
 });
+
+describe("startLive history", () => {
+  it("records speed and voltage at 5 Hz at most, and a lap when the count goes up", () => {
+    vi.useFakeTimers();
+    try {
+      const link = new FakeLink();
+      const live = emptyLive();
+      const stop = startLive(link as unknown as RosLink, live, () => true);
+      for (let i = 0; i < 20; i++) {
+        link.deliver("/odom/wheel", { twist: { twist: { linear: { x: 1 } } } });
+        link.deliver("/telemetry/vesc/voltage_v", { data: 11.8 });
+        vi.advanceTimersByTime(50);
+      }
+      expect(live.speedHistory.since(0)).toHaveLength(5);
+      expect(live.voltageHistory.since(0)).toHaveLength(5);
+      link.deliver("/lap/status", { data: '{"state":"running","laps":0}' });
+      link.deliver("/lap/status", { data: '{"state":"running","laps":1,"last_lap_s":5.6}' });
+      expect(live.laps.list.map((l) => [l.n, l.timeS])).toEqual([[1, 5.6]]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

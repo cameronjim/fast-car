@@ -32,12 +32,12 @@ def car(env):
 
 def test_gap_follow_starts_with_all_green(car):
     result = car.controller.start_drive("gap_follow", profile="lane-2026-10-25", actor="9.9.9.9")
-    assert result["mode"] == "gap_follow:lane-2026-10-25" and result["override"] is False
+    assert result["mode"] == "gap_follow:lane-2026-10-25" and result["warnings"] == []
     (call,) = detached_execs(car)
     assert "ros2 launch racer_control gap_follow.launch.py profile:=lane-2026-10-25" in call[-1]
     assert call[-1].startswith("echo $$ > /tmp/racer-drive.pid;")
     entry = car.last_log()
-    assert entry["action"] == "drive.start.gap_follow" and entry["ok"] and "override" not in entry
+    assert entry["action"] == "drive.start.gap_follow" and entry["ok"] and "warnings" not in entry
 
 
 def test_default_profiles(car):
@@ -57,51 +57,54 @@ def test_refused_when_the_stack_is_not_running(env):
     assert not detached_execs(env)
 
 
-def test_refused_without_a_recorder_even_with_an_override(car):
+def test_refused_without_a_recorder(car):
     car.world.recorder = False
     with pytest.raises(ActionError, match="invariant 5") as exc:
-        car.controller.start_drive("gap_follow", override=True, override_reason="in a hurry")
+        car.controller.start_drive("gap_follow")
     assert exc.value.data == {"failing": ["recorder"], "overridable": False}
     assert not detached_execs(car)
     assert car.last_log()["ok"] is False
 
 
-def test_refused_on_a_nearly_full_disk_even_with_an_override(car):
+def test_refused_on_a_nearly_full_disk(car):
     car.world.free_gb = 2.0
     with pytest.raises(ActionError) as exc:
-        car.controller.start_drive("gap_follow", override=True, override_reason="please")
+        car.controller.start_drive("gap_follow")
     assert exc.value.data["overridable"] is False
     assert not detached_execs(car)
 
 
-def test_amber_check_needs_an_override_with_a_reason(car):
+def test_amber_check_warns_and_drives(car):
     car.world.free_gb = 10.0  # amber disk
-    with pytest.raises(ActionError, match="not all green") as exc:
-        car.controller.start_drive("gap_follow")
-    assert exc.value.data == {"failing": ["disk"], "overridable": True}
-    with pytest.raises(ActionError, match="needs a reason") as exc2:
-        car.controller.start_drive("gap_follow", override=True, override_reason="  ")
-    assert exc2.value.status == 400
-    assert not detached_execs(car)
+    result = car.controller.start_drive("gap_follow")
+    (warning,) = result["warnings"]
+    assert warning["id"] == "disk" and warning["level"] == "amber" and warning["detail"]
+    assert set(warning) == {"id", "label", "level", "detail"}
+    assert "override" not in result
+    assert detached_execs(car)
 
 
-def test_override_with_reason_drives_and_is_logged(car):
-    car.ros.set_value("voltage_v", 10.8)  # amber battery
-    result = car.controller.start_drive(
-        "wall_follow", override=True, override_reason="short test on the bench"
-    )
-    assert result["override"] is True
+def test_battery_red_drives_and_is_logged_with_a_warning(car):
+    car.ros.set_value("voltage_v", 9.9)
+    result = car.controller.start_drive("wall_follow")
+    (warning,) = result["warnings"]
+    assert (warning["id"], warning["level"]) == ("battery", "red")
     entry = car.last_log()
-    assert entry["override"] is True and entry["override_reason"] == "short test on the bench"
-    assert entry["ok"] is True
+    assert entry["ok"] is True and "override" not in entry
+    assert entry["warnings"] == [f"{warning['label']} (red): {warning['detail']}"]
 
 
-def test_red_required_check_can_be_overridden_but_not_the_hard_ones(car):
+def test_every_non_hard_red_together_still_drives(car):
+    car.ros.set_value("voltage_v", 9.9)
     car.ros.set_value("fault", "FAULT_CODE_OVER_VOLTAGE")
-    with pytest.raises(ActionError) as exc:
-        car.controller.start_drive("wall_follow")
-    assert exc.value.data["overridable"] is True
-    car.controller.start_drive("wall_follow", override=True, override_reason="known glitch")
+    car.world.heartbeat = "inactive"
+    report = car.controller.report(fresh=True)
+    assert not report.hard_failures
+    result = car.controller.start_drive("wall_follow")
+    ids = [w["id"] for w in result["warnings"]]
+    assert ids == [c.id for c in report.not_green_required]
+    assert {"battery", "heartbeat"} <= set(ids)
+    assert len(car.last_log()["warnings"]) == len(ids)
 
 
 def test_unknown_mode_profile_and_injection_attempts_are_400(car):
@@ -270,6 +273,19 @@ def test_ml_policy_check_runs_the_nodes_own_deploy_checks_in_the_container(car):
     assert "training/envelope/src" in env
 
 
+def test_the_status_poll_does_not_run_the_policy_check_every_time(car):
+    make_policy_dir(car)
+    car.runner.responders.insert(0, lambda argv: (0, "OK\n") if "--rm" in argv else None)
+    for _ in range(3):
+        assert car.controller.status()["policy"]["valid"] == ["p1"]
+    car.controller.options()
+    assert len(car.runner.calls_matching("docker", "run", "--rm")) == 1
+    # A start never trusts the cached answer.
+    with pytest.raises(ActionError, match="ML policy is disabled"):
+        car.controller.start_drive("ml_policy", raceline="track:gym_oval")
+    assert len(car.runner.calls_matching("docker", "run", "--rm")) == 2
+
+
 def wire_ml_policy(car, names=("p1",)):
     for name in names:
         make_policy_dir(car, name)
@@ -430,11 +446,12 @@ def test_park_start_turn_and_abort(car):
 def test_park_start_is_gated_but_abort_is_not(car):
     car.controller.start_drive("park")
     car.ros.set_value("fault", "FAULT_CODE_UNDER_VOLTAGE")
-    with pytest.raises(ActionError, match="not all green"):
+    reply = car.controller.park_command("start")
+    assert reply["warnings"] and car.last_log()["warnings"]
+    car.world.recorder = False
+    with pytest.raises(ActionError, match="invariant 5"):
         car.controller.park_command("start")
-    car.controller.park_command("start", override=True, override_reason="bench")
-    assert car.last_log()["override"] is True
-    car.controller.park_command("abort")  # no checks in the way
+    assert car.controller.park_command("abort")["warnings"] == []  # no checks in the way
 
 
 def test_park_abort_works_even_with_a_dead_recorder(car):
@@ -829,8 +846,6 @@ def test_pnp_goes_through_the_same_pre_drive_gate_and_recorder_check(car):
             "pnp",
             pnp_backend="geometric",
             pnp_dynamics="dyn-v0-2026-11-12",
-            override=True,
-            override_reason="in a hurry",
         )
     assert exc.value.data["overridable"] is False
     assert not detached_execs(car)

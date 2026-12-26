@@ -1,83 +1,55 @@
-// Starting drives: the override flow shared by every place a drive can start, and the cards for
-// the less common modes (park, wall follow, ML policy, spiderbot) that live on the System tab.
-// Safety gating, the override flow and every API call are the ones the agent already enforces.
+// Starting drives, shared by every place a drive can start, and the cards for the less common
+// modes (park, wall follow, ML policy, spiderbot) under "More modes" on the Drive tab. The agent
+// enforces the safety gating; warnings never block.
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { Options } from "./api";
-import { useApp } from "./ctx";
-import { toApiError } from "./feedback";
-import { overrideMemory, overridePrompt, type OverrideFields } from "./override";
+import { useApp, type Ctx } from "./ctx";
 import { ActionButton, Card, SkeletonCard, StateBadge } from "./ui";
-import { driveBlocked, driveState, modeMatches } from "./view";
+import { driveBlocked, driveState, modeLabel, modeMatches, readiness } from "./view";
 
 export type DriveBody = Parameters<ReturnType<typeof useApp>["api"]["startDrive"]>[0];
 
 /**
- * `drive(label, body)` starts a drive as an operation (shown as starting at once, confirmed by the
- * status). A refusal the agent marks overridable opens `panel`: a checkbox and a reason, logged.
+ * Sent with every start: warnings never block here (the agent logs them). The car's older agent
+ * builds need these two fields to start past a warning; newer ones ignore them.
  */
+export const OVERRIDE = { override: true, override_reason: "warnings shown in the app" } as const;
+
+/** `drive(label, body)` starts a drive as an operation: shown at once, confirmed by the status. */
 export function useDriveStarter() {
   const c = useApp();
-  // The tick, reason and refusal live in `overrideMemory`, not in this component: a tab switch
-  // unmounts it, and losing them made every start after a Logs visit go out without the override.
-  const mem = overrideMemory;
-  const [, rerender] = useState(0);
-  const changed = () => rerender((n) => n + 1);
-
-  const guard = async <T,>(fn: (o: OverrideFields) => Promise<T>): Promise<T> => {
-    const o = mem.fields();
-    try {
-      const r = await fn(o);
-      mem.accepted();
-      changed();
-      return r;
-    } catch (e) {
-      const err = toApiError(e);
-      mem.refused(err.message, !!err.body?.overridable);
-      changed();
-      throw e;
-    }
-  };
-
   const drive = (label: string, body: DriveBody) =>
-    guard((o) => c.runOp({ kind: "drive-start", title: `Starting ${label}`, target: body.mode }, () => c.api.startDrive({ ...body, ...o })));
+    c.runOp({ kind: "drive-start", title: `Starting ${label}`, target: body.mode }, () => c.api.startDrive({ ...body, ...OVERRIDE }));
+  return { drive };
+}
 
-  // Offered before the first press when a required check is not green, and after any refusal the
-  // agent marks overridable.
-  const prompt = overridePrompt(mem.refusal, c.status);
-  const panel = prompt ? (
-    <div class="override" role="alert">
-      <div class="override-head">
-        <b>{mem.refusal ? "Checks failed" : "Checks not all green"}</b>
-        <span class="muted">{prompt}</span>
-      </div>
-      <label class="check">
-        <input
-          type="checkbox"
-          checked={mem.override}
-          onChange={(e) => {
-            mem.override = e.currentTarget.checked;
-            changed();
-          }}
-        />
-        Override (logged)
-      </label>
-      {mem.override && (
-        <input
-          placeholder="Reason"
-          value={mem.reason}
-          onInput={(e) => {
-            mem.reason = e.currentTarget.value;
-            changed();
-          }}
-          aria-label="Override reason"
-        />
-      )}
+/** Why no drive can start right now, in the words of the Drive tab, or "". */
+export function blockedWords(c: Ctx): string {
+  const why = driveBlocked(c.status, c.ops, c.agentUp);
+  if (why === "Start the stack first") return "Start car first";
+  if (why === "Stack starting") return "Car starting";
+  if (why === "Stack stopping") return "Car stopping";
+  const m = /^(\S+) is running( from a terminal)?$/.exec(why);
+  if (m) return `${modeLabel(m[1])} is running${m[2] ?? ""}`;
+  if (why) return why;
+  const blocks = c.status ? readiness(c.status).blocks : [];
+  if (!blocks.length) return "";
+  return c.quiet ? "Car starting" : `Cannot drive: ${blocks.map((b) => b.label).join(", ")}`;
+}
+
+/** Park, turn around and abort, while the park launch runs. */
+export function ParkControls() {
+  const c = useApp();
+  const command = (name: string) => c.act(() => c.api.park(name, OVERRIDE.override, OVERRIDE.override_reason), `Park ${name}`);
+  return (
+    <div class="inner-row">
+      <ActionButton label="Park" pendingLabel="Sending..." variant="primary" onAction={() => command("start")} />
+      <ActionButton label="3-point turn" pendingLabel="Sending..." onAction={() => command("three_point_turn")} />
+      <ActionButton label="Abort" pendingLabel="Sending..." onAction={() => c.act(() => c.api.park("abort"), "Park abort")} />
     </div>
-  ) : null;
-
-  return { drive, guard, panel };
+  );
 }
 
 export function Field({ label, value, children }: { label: string; value?: string; children: ComponentChildren }) {
@@ -130,7 +102,6 @@ export function ModeCard(p: {
           disabled={stopping}
           onAction={() => c.stopAll()}
           ariaLabel={`Stop ${p.title}`}
-          onErrorBadge={() => c.setTab("logs")}
         />
       ) : (
         <ActionButton
@@ -144,7 +115,6 @@ export function ModeCard(p: {
           title={why || undefined}
           onAction={p.onStart}
           ariaLabel={`Start ${p.title}`}
-          onErrorBadge={() => c.setTab("logs")}
         />
       )}
       <div class="why" aria-live="polite">
@@ -155,11 +125,11 @@ export function ModeCard(p: {
   );
 }
 
-/** Park, wall follow, the ML policy and the spiderbot: the System tab's "More drives". */
+/** Park, wall follow, the ML policy and the spiderbot: the Drive tab's "More modes". */
 export function OtherDrives() {
   const c = useApp();
-  const { status, options, api } = c;
-  const { drive, guard, panel } = useDriveStarter();
+  const { status, options } = c;
+  const { drive } = useDriveStarter();
   const [parkProfile, setParkProfile] = useState("floor-2026-10-07");
   const [mlRaceline, setMlRaceline] = useState("");
   const [policyName, setPolicyName] = useState("");
@@ -169,22 +139,19 @@ export function OtherDrives() {
 
   if (!status || !options) return <SkeletonCard lines={2} />;
 
-  const blocked = driveBlocked(status, c.ops, c.agentUp);
+  const blocked = blockedWords(c);
   const policy = options.policy ?? status.policy;
   const spiderbot = status.spiderbot ?? options.spiderbot ?? null;
   const speedRange = options.spiderbot_speed_range ?? [0.1, 1.0];
 
   return (
     <>
-      {panel && <div class="span-all">{panel}</div>}
       <ParkCard
         blocked={blocked}
         profile={parkProfile}
         setProfile={setParkProfile}
         options={options}
         onStart={() => drive("park", { mode: "park", profile: parkProfile })}
-        command={(name) => guard((o) => c.act(() => api.park(name, o.override, o.override_reason)))}
-        abort={() => c.act(() => api.park("abort"))}
       />
 
       <ModeCard
@@ -265,8 +232,6 @@ function ParkCard(p: {
   setProfile: (v: string) => void;
   options: Options;
   onStart: () => Promise<unknown>;
-  command: (name: string) => Promise<unknown>;
-  abort: () => Promise<unknown>;
 }) {
   return (
     <ModeCard
@@ -275,13 +240,7 @@ function ParkCard(p: {
       info="Launches the parking behaviour, then Park runs the manoeuvre and Three-point turn turns around. Abort stops the manoeuvre."
       blocked={p.blocked}
       onStart={p.onStart}
-      runningControls={
-        <div class="inner-row">
-          <ActionButton label="Park" pendingLabel="Sending..." size="sm" variant="primary" onAction={() => p.command("start")} />
-          <ActionButton label="3-point turn" pendingLabel="Sending..." size="sm" onAction={() => p.command("three_point_turn")} />
-          <ActionButton label="Abort" pendingLabel="Sending..." size="sm" variant="danger" onAction={p.abort} />
-        </div>
-      }
+      runningControls={<ParkControls />}
     >
       <Field label="Profile">
         <select value={p.profile} onChange={(e) => p.setProfile(e.currentTarget.value)} aria-label="Park profile">

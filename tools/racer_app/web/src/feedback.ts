@@ -27,7 +27,7 @@ export type Outcome = { ok: true; message: string } | { ok: false; error: ApiErr
 
 /** What the owner reads when a request fails: the agent's reason, or a plain network line. */
 export function errorText(e: unknown): string {
-  if (e instanceof ApiError) return e.status === 0 ? "Cannot reach the car" : e.message;
+  if (e instanceof ApiError) return e.status === 0 && !e.timedOut ? "Cannot reach the car" : e.message;
   return e instanceof Error ? e.message : String(e);
 }
 

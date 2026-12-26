@@ -1,0 +1,3 @@
+/* Styles of the drive tab. Tokens and primitives are in style.css. */
+.runpanel.lost { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+.runpanel.lost > header { background: color-mix(in srgb, var(--amber) 12%, var(--head)); color: var(--amber); }

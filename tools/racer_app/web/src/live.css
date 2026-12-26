@@ -1,0 +1,90 @@
+/* Styles of the live tab. Tokens and primitives are in style.css. */
+
+.live-off { padding: var(--s6) var(--s4); text-align: center; align-items: center; }
+.live-off h2 { font-size: var(--t-lg); font-weight: 600; }
+.live-off p { color: var(--text-2); max-width: 44ch; }
+
+.gauges.primary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.gauges.primary .gauge { align-content: start; }
+.gauge .sub { font-size: 12px; }
+@media (max-width: 900px) { .gauges.primary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); } }
+@media (max-width: 640px) { .gauges.primary .gauge { padding: var(--s2) var(--s3); } }
+
+.ctl { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s2) var(--s4); }
+.ctl dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2) var(--s4); margin: 0; }
+.ctl dt { font-size: 12px; color: var(--text-3); }
+.ctl dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ctl dd.stale { color: var(--text-3); }
+.ctl .age { color: var(--amber); font-size: 12px; font-weight: 600; }
+@media (max-width: 640px) { .ctl dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.trend { display: grid; gap: var(--s1); }
+.trend-head { display: flex; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; font-size: var(--t-sm); }
+.trend svg { display: block; width: 100%; height: 64px; background: var(--bg); border-radius: var(--r-sm); }
+.trend path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.trend.stale path { stroke: var(--text-3); }
+
+.laps { max-height: 260px; overflow: auto; }
+.laps table { width: 100%; border-collapse: collapse; font-size: var(--t-md); }
+.laps th { position: sticky; top: 0; background: var(--surface); text-align: right; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.laps th, .laps td { padding: 5px var(--s2); border-bottom: 1px solid var(--line); text-align: right; }
+.laps th:first-child, .laps td:first-child { text-align: left; }
+.laps tr.best td { font-weight: 700; }
+.besttag { display: inline-flex; align-items: center; gap: 4px; }
+
+.quiet-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--t-sm); }
+.quiet-line .hint { flex-basis: 100%; }
+.strip-side { display: inline-flex; align-items: center; gap: var(--s2); }
+.strip-item dt { font-size: 12px; }
+.strip.stale dd { color: var(--text-3); }
+
+canvas.lidar { max-width: 420px; align-self: center; width: calc(100% - 2 * var(--s4)); }
+canvas.mapview { display: block; max-height: 420px; max-width: calc(100% - 2 * var(--s4)); background: var(--bg); border-radius: var(--r-md); }
+figcaption { font-size: 12px; }
+
+@media (max-width: 640px) {
+  .quiet-line .infobtn, .strip .infobtn { width: 44px; height: 44px; }
+  .live-off .btn { min-height: 48px; }
+}
+
+/* ---- runs tab ----------------------------------------------------------------------------- */
+
+.run { grid-template-columns: minmax(0, 1fr) auto auto; }
+.run-name { font-size: 12px; white-space: normal; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.run-note { grid-column: 1 / -1; font-size: 12px; }
+.run-warn { display: none; color: var(--red); font-weight: 600; }
+.run:has(.btn.armed) .run-warn { display: block; }
+.run-act .btn.ghost:not(.armed) { color: var(--text-3); }
+.run-act .inline-error { max-width: 22ch; }
+.diskline { justify-content: space-between; flex-wrap: wrap; font-size: var(--t-sm); }
+.diskbar.slim { height: 8px; }
+.fold > summary { cursor: pointer; font-size: var(--t-sm); font-weight: 600; line-height: 32px; }
+.fold > :not(summary) { margin-top: var(--s2); }
+.fold > .action { justify-content: start; }
+@media (max-width: 640px) {
+  .run { grid-template-columns: minmax(0, 1fr) auto; }
+  .run-act { grid-column: 1 / -1; }
+  .run-act .btn { min-height: 44px; }
+  .fold > summary { line-height: 44px; }
+}
+
+/* ---- health and logs ---------------------------------------------------------------------- */
+
+.check-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px var(--s3); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.check-row:last-child { border-bottom: 0; }
+.check-row .label { font-weight: 600; }
+.check-row .label small { font-weight: 500; color: var(--text-3); font-size: 12px; }
+.check-row .word { font-size: 12px; font-weight: 700; }
+.check-row .row-detail { grid-column: 2 / -1; padding: 0; overflow-wrap: anywhere; animation: none; }
+.check-row.good .row-detail { font-size: 12px; color: var(--text-3); }
+.diag { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; }
+.diag .sub { font-size: 12px; }
+.diag-text { width: 100%; background: var(--bg); color: var(--text-2); border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: var(--s2); font: 12px/1.4 ui-monospace, Menlo, monospace; }
+.logfilter { align-self: flex-start; }
+.timeline .when, .timeline .detail { font-size: 12px; }
+.tag { font-size: 12px; }
+pre.raw { font-family: ui-monospace, Menlo, monospace; }
+@media (max-width: 640px) {
+  .diag .btn, .logfilter button, .card > header .btn.sm { min-height: 44px; }
+}
+.card > pre.raw { margin-inline: var(--s4); }

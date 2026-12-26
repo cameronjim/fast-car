@@ -26,7 +26,8 @@ export interface Capability {
 
 export interface Status {
   time: number;
-  checks: { overall: "green" | "amber" | "red"; ready: boolean; checks: Check[] };
+  /** can_drive: no hard check is red (absent on an older agent). */
+  checks: { overall: "green" | "amber" | "red"; ready: boolean; can_drive?: boolean; checks: Check[] };
   stack: { running: boolean; recorder: boolean; flags: Record<string, string> };
   /** record: does the RUNNING camera container feed the bag (null while the cameras are off). */
   cameras: { running: boolean; record?: boolean | null };
@@ -174,6 +175,8 @@ export interface LogEntry {
   detail: string;
   override?: boolean;
   override_reason?: string;
+  /** Checks that were not green when a drive started. */
+  warnings?: string[];
 }
 
 export interface ActionReply {
@@ -200,9 +203,36 @@ export class ApiError extends Error {
     message: string,
     public status: number,
     public body: ActionReply | null,
+    /** No reply in time: the request may or may not have reached the car. */
+    public timedOut = false,
   ) {
     super(message);
   }
+}
+
+/** STOP ALL is idempotent, so it is sent again on a network failure or a timeout. */
+export const STOP_ATTEMPTS = 3;
+const STOP_RETRY_MS = 300;
+
+/**
+ * How long a request may take before it is given up as lost. A request the agent is still working
+ * on is not cancelled by this, so each value sits above the agent's own subprocess timeouts
+ * (controller.py): docker run 120 s, container stop 120 s or 600 s plus the grace and kill steps,
+ * the recorder's own 600 s wait, map save 60 s, docker cleanup two runs of 600 s. STOP is short
+ * on purpose: it is retried, and the screen reads the car's status to confirm it.
+ */
+export function timeoutMs(method: string, path: string): number {
+  const p = path.split("?")[0];
+  if (method === "GET") return 6_000;
+  if (p === "/api/stop") return 5_000;
+  if (p === "/api/drive/start" || p.startsWith("/api/park/")) return 45_000;
+  if (p === "/api/stack/start" || p === "/api/cameras/start" || p === "/api/perception/start") return 180_000;
+  if (p === "/api/cameras/stop" || p === "/api/perception/stop") return 220_000;
+  if (p === "/api/stack/stop") return 1_300_000;
+  if (p === "/api/stack/restart") return 1_500_000;
+  if (p === "/api/map/save") return 90_000;
+  if (p === "/api/system/cleanup") return 1_260_000;
+  return 60_000;
 }
 
 export interface TokenStore {
@@ -277,21 +307,43 @@ export class Api {
     const token = tokenOverride ?? this.tokens.get();
     if (auth && token) headers["Authorization"] = `Bearer ${token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    // The desktop app's fetch is a Tauri plugin that may ignore the abort, so the reply is also
+    // raced against the timer: the call always settles.
+    const limit = timeoutMs(method, path);
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new ApiError(`the car did not answer in ${Math.round(limit / 1000)} s`, 0, null, true));
+        abort.abort();
+      }, limit);
+    });
+    const exchange = async () => {
+      let res: Response;
+      try {
+        res = await this.fetchImpl(this.base + path, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: abort.signal,
+        });
+      } catch {
+        throw new ApiError("cannot reach the car (network)", 0, null);
+      }
+      let json: unknown = null;
+      try {
+        json = await res.json();
+      } catch {
+        /* not JSON */
+      }
+      return { res, json };
+    };
     let res: Response;
+    let json: unknown;
     try {
-      res = await this.fetchImpl(this.base + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-    } catch {
-      throw new ApiError("cannot reach the car (network)", 0, null);
-    }
-    let json: unknown = null;
-    try {
-      json = await res.json();
-    } catch {
-      /* not JSON */
+      ({ res, json } = await Promise.race([exchange(), expired]));
+    } finally {
+      clearTimeout(timer);
     }
     if (res.status === 401 && tokenOverride === undefined) this.onUnauthorized();
     if (!res.ok) {
@@ -312,7 +364,18 @@ export class Api {
   driveLog = () => this.call<{ log: string }>("GET", "/api/drive/log");
 
   /** STOP ALL needs no token on purpose: a phone with a stale token must still stop the car. */
-  stopAll = () => this.call<ActionReply>("POST", "/api/stop", undefined, false);
+  stopAll = async (): Promise<ActionReply> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.call<ActionReply>("POST", "/api/stop", undefined, false);
+      } catch (e) {
+        const lost = e instanceof ApiError && e.status === 0;
+        if (!lost || attempt >= STOP_ATTEMPTS) throw e;
+        // a timeout has already waited; an instant network error gets a short breath
+        if (!e.timedOut) await new Promise((r) => setTimeout(r, STOP_RETRY_MS));
+      }
+    }
+  };
 
   startStack = (flags: { lidar: boolean; vesc: boolean; mapping: boolean; localization: boolean; map: string }) =>
     this.call<ActionReply>("POST", "/api/stack/start", flags);

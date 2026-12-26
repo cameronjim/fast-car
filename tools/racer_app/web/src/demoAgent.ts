@@ -164,30 +164,44 @@ export class DemoCar {
     const up = this.containerUp;
     const lvl = (good: boolean): Check["level"] => (good ? "green" : "red");
     const batt = this.lowBattery ? 10.9 : 11.8;
-    const battLevel: Check["level"] = this.lowBattery ? "red" : "green";
-    return [
+    const battLevel: Check["level"] = this.lowBattery ? "amber" : "green";
+    const all: Check[] = [
       { id: "stack", label: "Stack container", level: lvl(up), detail: up ? "car-stack is running" : "car-stack is not running", required: true },
       { id: "recorder", label: "Bag recorder", level: lvl(this.recorderUp), detail: this.recorderUp ? "ros2 bag record is running" : "stack is not running", required: true },
       { id: "safety", label: "Safety node", level: lvl(this.nodesUp), detail: this.nodesUp ? "/drive is being advertised (safety_node up)" : "nothing publishes /drive: safety_node is not up", required: true },
       { id: "lidar", label: "LiDAR", level: lvl(this.nodesUp), detail: this.nodesUp ? "/scan at 10.1 Hz" : "no /scan", required: true },
       { id: "vesc", label: "VESC", level: lvl(this.nodesUp), detail: this.nodesUp ? "telemetry fresh, no fault" : "no VESC telemetry (UART silent)", required: true },
-      { id: "battery", label: "Battery", level: this.nodesUp ? battLevel : "red", detail: this.nodesUp ? `VESC ${batt.toFixed(2)} V read 0.2 s ago, ${(batt / 3).toFixed(2)} V per cell (3S); green from 3.70, red under 3.50 V per cell${this.lowBattery ? ", too low: charge it" : ""}` : "no VESC voltage reading", required: true },
+      { id: "battery", label: "Battery", level: this.nodesUp ? battLevel : "red", detail: this.nodesUp ? `VESC ${batt.toFixed(2)} V read 0.2 s ago, ${(batt / 3).toFixed(2)} V per cell (3S); green from 3.70, red under 3.50 V per cell${this.lowBattery ? ", getting low" : ""}` : "no VESC voltage reading", required: true },
       { id: "disk", label: "Disk space", level: "green", detail: "142.0 GiB free", required: true },
       { id: "heartbeat", label: "Heartbeat service", level: "green", detail: "racer-heartbeat.service is active", required: true },
       { id: "temps", label: "Temperatures", level: "green", detail: "SoC 48 C, GPU 46 C", required: true },
       { id: "wifi", label: "Wi-Fi link", level: "green", detail: "wlan0 -58 dBm", required: false },
       { id: "cameras", label: "Cameras", level: this.cameras ? "green" : "amber", detail: this.cameras ? "USB and CSI streaming" : "cameras are off", required: false },
     ];
+    // as the agent: only the stack, the recorder and the disk can block
+    return all.map((c) => ({ ...c, hard: ["stack", "recorder", "disk"].includes(c.id) }));
+  }
+
+  /** The required checks that are not green and do not block: reported, never refused. */
+  private warnings() {
+    return this.checks()
+      .filter((c) => c.required && c.level !== "green" && !(c.hard && c.level === "red"))
+      .map(({ id, label, level, detail }) => ({ id, label, level, detail }));
   }
 
   status(): Status {
     const checks = this.checks();
-    const reqRed = checks.some((c) => c.required && c.level === "red");
+    const reqRed = checks.some((c) => c.required && c.level !== "green");
     const anyRed = checks.some((c) => c.level === "red");
     const anyAmber = checks.some((c) => c.level === "amber");
     return {
       time: this.now() / 1000,
-      checks: { overall: anyRed ? "red" : anyAmber ? "amber" : "green", ready: !reqRed, checks },
+      checks: {
+        overall: anyRed ? "red" : anyAmber ? "amber" : "green",
+        ready: !reqRed,
+        can_drive: !checks.some((c) => c.hard && c.level === "red"),
+        checks,
+      },
       stack: { running: this.containerUp, recorder: this.recorderUp, flags: this.containerUp ? this.flags : {} },
       cameras: { running: this.cameras, record: this.cameras ? this.camerasRecord : null },
       drive: { mode: this.driveMode, running: !!this.driveMode },
@@ -363,13 +377,6 @@ export class DemoCar {
       const bad = this.checkPnpLaps(body) ?? this.checkPnpValidity(body.pnp_v_max_mps, body.pnp_dynamics);
       if (bad) return fail(400, bad);
     }
-    if (this.lowBattery && !body.override) {
-      const msg = "Not ready: Battery (10.9 V, too low: charge it)";
-      return fail(409, msg, { overridable: true, failing: ["battery"] });
-    }
-    if (this.lowBattery && body.override && !String(body.override_reason ?? "").trim()) {
-      return fail(400, "an override needs a reason");
-    }
     return null;
   }
 
@@ -472,10 +479,11 @@ export class DemoCar {
           return refused;
         }
         this.driveMode = String(body.mode);
-        const override = !!body.override;
-        this.addLog("drive/start", true, `mode=${body.mode}`, override ? { override: true, override_reason: String(body.override_reason ?? "") } : {});
+        const warnings = this.warnings();
+        const lines = warnings.map((w) => `${w.label} (${w.level}): ${w.detail}`);
+        this.addLog("drive/start", true, `mode=${body.mode}`, lines.length ? { warnings: lines } : {});
         this.pushEvent({ severity: 0, phase: 0, durationS: 0, source: String(body.mode), detail: "drive started" });
-        return ok(`${body.mode} started`);
+        return ok(`${body.mode} started`, { warnings });
       }
       case "/api/map/save":
         await f(900);

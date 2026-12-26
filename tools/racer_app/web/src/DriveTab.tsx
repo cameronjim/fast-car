@@ -1,10 +1,14 @@
-// The Drive tab: status lights, Start car, the three drive buttons, Stop driving and the camera
-// recording switch. Every button shows a spinner while its request is out and then follows what
-// the car reports (status poll), including drives started from a terminal. The values each drive
-// button sends come from the Tune tab's saved settings.
+// The Drive tab. Idle: a status row, Start car, the camera options and the three drive tiles.
+// While something drives, the tiles give way to a run panel with live values and one Stop driving.
+// Nothing here asks for a tick: what blocks disables the tiles with the reason, everything else is
+// a caution shown under them. Every state follows what the car reports.
 
-import { useApp, useRunner } from "./ctx";
-import { useDriveStarter, type DriveBody } from "./modes";
+import { useEffect, useState } from "preact/hooks";
+import type { Status } from "./api";
+import { useApp, useNow, useStore, type Ctx } from "./ctx";
+import { DEFAULT_BATTERY, batteryReading, fmt } from "./model";
+import { blockedWords, OtherDrives, ParkControls, useDriveStarter, type DriveBody } from "./modes";
+import { opSteps, usualSeconds, type Op, type OpKind } from "./ops";
 import {
   gapBody,
   gapSummary,
@@ -18,13 +22,28 @@ import {
   trackerSummary,
   trackerWhy,
 } from "./prefs";
-import { ActionButton, Card, ErrorBadge, Icon, Light, SkeletonCard, Spinner, Toggle, type IconName } from "./ui";
-import { driveBlocked, driveState, modeLabel, modeMatches, serviceState, stackState } from "./view";
+import { ActionButton, Card, Icon, InlineError, Light, SkeletonCard, Spinner, StepList, Toggle, type IconName } from "./ui";
+import {
+  ageLabel,
+  batteryWord,
+  blockFix,
+  cautionText,
+  driveState,
+  elapsedLabel,
+  freshness,
+  modeLabel,
+  modeMatches,
+  readiness,
+  readyPill,
+  serviceState,
+  stackState,
+} from "./view";
 
 export function DriveTab() {
   const c = useApp();
-  const { status, options, api, prefs } = c;
-  const { drive, panel } = useDriveStarter();
+  const { status, options } = c;
+  useStore((cb) => c.ops.subscribe(cb));
+  const [more, setMore] = useState(false);
 
   if (!status || !options) {
     return (
@@ -35,69 +54,18 @@ export function DriveTab() {
     );
   }
 
-  const blocked = plainWords(driveBlocked(status, c.ops, c.agentUp));
   const d = driveState(status, c.ops);
-  const stack = stackState(status, c.ops);
-  const cams = serviceState(status.cameras.running, c.ops, ["cameras-start"], ["cameras-stop"]);
-  const toLogs = () => c.setTab("logs");
-
-  const startCar = () => {
-    const p = c.runOp({ kind: "stack-start", title: "Starting the car" }, () => api.startStack(stackBody(prefs)));
-    // The cameras follow once the stack was accepted (a failed start leaves them off).
-    void p.then(
-      () => {
-        if (!c.status?.cameras.running && !c.ops.activeOf("cameras-start")) {
-          void c.runOp({ kind: "cameras-start" }, () => api.startCameras()).catch(() => undefined);
-        }
-      },
-      () => undefined,
-    );
-    return p;
-  };
-  const stopCar = () => {
-    if (status.cameras.running) void c.runOp({ kind: "cameras-stop" }, () => api.stopCameras()).catch(() => undefined);
-    return c.runOp({ kind: "stack-stop", title: "Stopping the car" }, () => api.stopStack());
-  };
-
-  const camRecording = status.cameras.running && status.cameras.record != null ? status.cameras.record : prefs.record_camera;
   const external = status.drive.external ?? [];
+  const driving = d.state !== "idle" || external.length > 0;
 
   return (
     <div class="dash">
-      <Card title="Status" icon="pulse" class="span-all">
-        <div class="lights">
-          <CarLight />
-          <Light
-            label="Stack"
-            icon="layers"
-            level={stack === "on" ? (status.stack.recorder ? "green" : "red") : stack === "off" ? "off" : "amber"}
-            busy={stack !== "on" && stack !== "off"}
-            text={stack === "on" ? (status.stack.recorder ? "Running" : "No recorder") : stack === "off" ? "Off" : stack === "stopping" ? "Stopping" : "Starting"}
-          />
-          <SafetyLight />
-          <Light
-            label="Camera"
-            icon="camera"
-            level={cams === "on" ? "green" : cams === "off" ? "off" : "amber"}
-            busy={cams === "starting" || cams === "stopping"}
-            text={cams === "on" ? (status.cameras.record === false ? "On" : "REC") : cams === "off" ? "Off" : cams === "starting" ? "Starting" : "Stopping"}
-          />
-        </div>
-        {(d.state !== "idle" || external.length > 0) && (
-          <div class={`driving ${d.state}`} role="status">
-            {d.state === "running" || d.state === "idle" ? <span class="ldot pulse" /> : <Spinner />}
-            <b>{d.state === "starting" ? "Starting" : d.state === "stopping" ? "Stopping" : "Driving"}</b>
-            <span>{modeLabel(d.mode ?? external[0]?.mode ?? "")}</span>
-            {d.mode && runVariantTag(prefs, d.mode) && <span class="tag" title="From the saved Tune settings">{runVariantTag(prefs, d.mode)}</span>}
-            {external.length > 0 && <span class="tag">terminal</span>}
-          </div>
-        )}
-      </Card>
+      {driving && <RunPanel />}
 
       <Card
-        title="Drive"
+        title={driving ? "Car" : "Drive"}
         icon="wheel"
-        class="span-all"
+        label="Drive"
         tools={
           <button class="btn ghost sm" onClick={() => c.setTab("tune")}>
             <Icon name="sliders" />
@@ -105,176 +73,442 @@ export function DriveTab() {
           </button>
         }
       >
-        <div class="car-row">
-          {stack === "on" || stack === "stopping" ? (
-            <ActionButton
-              label="Stop car"
-              icon="power"
-              pendingLabel="Closing the bag..."
-              variant="danger"
-              size="lg"
-              confirm="Stop car? Recording ends"
-              disabled={stack !== "on" || !c.agentUp}
-              ariaLabel="Stop car"
-              onAction={stopCar}
-              onErrorBadge={toLogs}
-            />
-          ) : (
-            <ActionButton
-              label="Start car"
-              icon="power"
-              pendingLabel="Starting..."
-              variant="primary"
-              size="lg"
-              disabled={stack !== "off" || !c.agentUp || !c.prefsLoaded}
-              title={c.agentUp ? undefined : "Car offline"}
-              ariaLabel="Start car"
-              onAction={startCar}
-              onErrorBadge={toLogs}
-            />
-          )}
-          <Toggle
-            label="Record camera"
-            checked={camRecording}
-            disabled={status.cameras.running || !c.prefsLoaded || !c.agentUp}
-            title={status.cameras.running ? "Set before Start car. LiDAR and telemetry always record." : "LiDAR and telemetry always record."}
-            onChange={(next) => c.savePrefs({ ...prefs, record_camera: next })}
-            onErrorBadge={toLogs}
-          />
-          <Toggle
-            label="CSI camera"
-            checked={prefs.camera_csi}
-            disabled={status.cameras.running || !c.prefsLoaded || !c.agentUp}
-            title="Set before Start car. Off for ML driver runs: less CPU load, the lap counter does not use it."
-            onChange={(next) => c.savePrefs({ ...prefs, camera_csi: next })}
-            onErrorBadge={toLogs}
-          />
-          <Toggle
-            label="USB 30 fps"
-            checked={prefs.camera_usb_fps === 30}
-            disabled={status.cameras.running || !c.prefsLoaded || !c.agentUp}
-            title="Set before Start car. Off is the camera's 60 fps. The lap counter needs at least 30."
-            onChange={(next) => c.savePrefs({ ...prefs, camera_usb_fps: next ? 30 : null })}
-            onErrorBadge={toLogs}
-          />
-        </div>
-
-        {panel}
-
-        <div class="tiles">
-          <Tile
-            mode="gap_follow"
-            label="Gap follow"
-            icon="route"
-            summary={gapSummary(prefs)}
-            why={blocked || gapWhy(prefs, options)}
-            onStart={() => drive("gap follow", gapBody(prefs) as DriveBody)}
-          />
-          <Tile
-            mode="pnp"
-            label="ML driver"
-            icon="chip"
-            summary={pnpSummary(prefs, options)}
-            why={blocked || pnpWhy(prefs, options)}
-            onStart={() => drive("ML driver", pnpBody(prefs, options) as DriveBody)}
-          />
-          <Tile
-            mode="tracker"
-            label="Racer"
-            icon="flag"
-            summary={trackerSummary(prefs)}
-            why={blocked || trackerWhy(prefs, status)}
-            onStart={() => drive("racer", trackerBody(prefs) as DriveBody)}
-          />
-        </div>
-
-        <ActionButton
-          label="Stop driving"
-          icon="stop"
-          pendingLabel="Stopping..."
-          successLabel="Stopped"
-          variant="danger"
-          size="lg"
-          block
-          class="stop-driving"
-          disabled={d.state === "idle" && external.length === 0}
-          ariaLabel="Stop driving"
-          onAction={() => c.stopAll()}
-          onErrorBadge={toLogs}
-        />
-        <div class="sub center">Software stop. The RC kill knob always works.</div>
-        {d.state !== "idle" && (
-          <ActionButton
-            label="Mark"
-            icon="flag"
-            pendingLabel="Marking..."
-            successLabel="Marked"
-            block
-            ariaLabel="Mark this moment in the bag"
-            onAction={() => api.markRun()}
-            onErrorBadge={toLogs}
-          />
+        <StatusRow />
+        <CarRow />
+        {!driving && (
+          <>
+            <CameraOptions />
+            <Tiles />
+            <Cautions status={status} />
+          </>
         )}
-        {d.state !== "idle" && <div class="sub center">Mark: tap when the car clicks or wobbles; the session report puts it on the bag's time line.</div>}
       </Card>
+
+      <details class="more" onToggle={(e) => setMore((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>
+          More modes <span class="muted">park, wall follow, ML policy, spiderbot</span>
+        </summary>
+        {more && (
+          <div class="grid">
+            <OtherDrives />
+          </div>
+        )}
+      </details>
     </div>
   );
 }
 
-/** The agent's reasons, in the words of this tab ("Start car", "Gap follow"). */
-function plainWords(why: string): string {
-  if (why === "Start the stack first") return "Start car first";
-  if (why === "Stack starting") return "Car starting";
-  if (why === "Stack stopping") return "Car stopping";
-  const m = /^(\S+) is running( from a terminal)?$/.exec(why);
-  return m ? `${modeLabel(m[1])} is running${m[2] ?? ""}` : why;
+// -- status and the car --------------------------------------------------------------------------
+
+function StatusRow() {
+  const c = useApp();
+  const status = c.status!;
+  const stack = stackState(status, c.ops);
+  const cams = serviceState(status.cameras.running, c.ops, ["cameras-start"], ["cameras-stop"]);
+  const safety = status.checks.checks.find((x) => x.id === "safety")?.level ?? "amber";
+  const ready = readyPill(status);
+  const carLight = !c.agentUp
+    ? { level: "amber" as const, text: "Offline", busy: true }
+    : stack === "stopping"
+      ? { level: "info" as const, text: "Stopping", busy: true }
+      : stack === "starting" || stack === "restarting" || (stack === "on" && c.quiet && ready.level !== "green")
+        ? { level: "info" as const, text: "Starting", busy: true }
+        : stack === "off"
+          ? { level: "off" as const, text: "Off" }
+          : !c.link.connected
+            ? { level: "amber" as const, text: "No live data" }
+            : { level: ready.level as "green" | "amber" | "red", text: ready.text };
+  const safetyLight = !status.stack.running
+    ? { level: "off" as const, text: "Off" }
+    : safety === "green"
+      ? { level: "green" as const, text: "OK" }
+      : c.quiet
+        ? { level: "info" as const, text: "Starting" }
+        : { level: safety, text: safety === "red" ? "Down" : "Check" };
+  const camLight =
+    cams === "on"
+      ? { level: "green" as const, text: status.cameras.record === false ? "On" : "Recording" }
+      : cams === "off"
+        ? { level: "off" as const, text: "Off" }
+        : { level: "info" as const, text: cams === "starting" ? "Starting" : "Stopping", busy: true };
+  return (
+    <div class="status-row">
+      <Light label="Car" icon="car" {...carLight} />
+      <Light label="Safety" icon="shield" {...safetyLight} />
+      <Light label="Camera" icon="camera" {...camLight} />
+    </div>
+  );
 }
 
-function CarLight() {
+const CAR_OPS: OpKind[] = ["stack-start", "stack-stop", "stack-restart", "cameras-start", "cameras-stop"];
+
+/** Start or Stop car, and beside it the fixed place where their progress and failures show. */
+function CarRow() {
   const c = useApp();
-  const stackUp = c.status?.stack.running ?? false;
-  if (!c.agentUp) return <Light label="Car" icon="car" level="red" text="Offline" busy />;
-  if (stackUp && !c.link.connected) return <Light label="Car" icon="car" level="amber" text="No live data" />;
-  return <Light label="Car" icon="car" level="green" text="Online" />;
+  const { api, prefs, status } = c;
+  const stack = stackState(status, c.ops);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+
+  // failures are read from the operations, which are kept until dismissed
+  const quietly = (p: Promise<unknown>) => void p.catch(() => undefined);
+  const startCar = () =>
+    quietly(
+      c.runOp({ kind: "stack-start", title: "Starting the car" }, async () => {
+        const reply = await api.startStack(stackBody(prefs));
+        // the cameras follow once the stack was accepted (a failed start leaves them off)
+        if (!status?.cameras.running && !c.ops.activeOf("cameras-start")) {
+          quietly(c.runOp({ kind: "cameras-start" }, () => api.startCameras()));
+        }
+        return reply;
+      }),
+    );
+  const stopCar = () => {
+    if (!armed) return setArmed(true);
+    setArmed(false);
+    if (status?.cameras.running) quietly(c.runOp({ kind: "cameras-stop" }, () => api.stopCameras()));
+    quietly(c.runOp({ kind: "stack-stop", title: "Stopping the car" }, () => api.stopStack()));
+  };
+
+  const starting = stack === "starting" || stack === "restarting";
+  const stopping = stack === "stopping";
+  return (
+    <div class="car-row">
+      {(stack === "on" && !starting) || stopping ? (
+        <button class={`btn lg ${armed ? "confirming" : ""}`} disabled={stopping || !c.agentUp} aria-busy={stopping} onClick={stopCar}>
+          {stopping ? <Spinner /> : <Icon name="power" />}
+          {stopping ? "Stopping..." : armed ? "Stop car? Recording ends" : "Stop car"}
+        </button>
+      ) : (
+        <button class="btn primary lg" disabled={starting || !c.agentUp || !c.prefsLoaded} aria-busy={starting} onClick={startCar}>
+          {starting ? <Spinner /> : <Icon name="power" />}
+          {starting ? "Starting..." : "Start car"}
+        </button>
+      )}
+      <CarProgress />
+    </div>
+  );
 }
 
-function SafetyLight() {
+function CarProgress() {
   const c = useApp();
-  const s = c.status;
-  if (!s?.stack.running) return <Light label="Safety" icon="shield" level="off" text="Off" />;
-  const check = s.checks.checks.find((x) => x.id === "safety");
-  const level = check?.level ?? "amber";
-  return <Light label="Safety" icon="shield" level={level} text={level === "green" ? "OK" : level === "red" ? "Down" : "Check"} />;
+  const list = c.ops.all().filter((o) => CAR_OPS.includes(o.kind));
+  const failed = list.filter((o) => o.phase === "failed" || o.phase === "timeout");
+  // the stack leads; the cameras only show when they are all there is
+  const active = list.filter((o) => o.phase === "requesting" || o.phase === "waiting");
+  const main = active.find((o) => o.kind.startsWith("stack")) ?? active[0];
+  return (
+    <div class="car-progress" aria-live="polite">
+      {main ? (
+        <Progress op={main} />
+      ) : failed.length === 0 ? (
+        <span class="muted">{restingWords(c)}</span>
+      ) : null}
+      {failed.map((o) => (
+        <InlineError key={o.id} text={`${o.title} failed: ${o.error ?? "no reason given"}`} onDismiss={() => c.ops.dismiss(o.id)} />
+      ))}
+    </div>
+  );
 }
 
-/** One big drive button: name, icon, what it will run with, and its real state. */
-function Tile(p: { mode: string; label: string; icon: IconName; summary: string; why: string; onStart: () => Promise<unknown> }) {
+/** What the progress area says when nothing is in progress. */
+function restingWords(c: Ctx): string {
+  const status = c.status!;
+  if (!c.agentUp) return "Car offline, last known state shown";
+  if (!status.stack.running) return "Car is off";
+  if (c.quiet) return "Car starting";
+  const r = readiness(status).state;
+  return r === "ready" ? "Car ready" : r === "warnings" ? "Car ready, with warnings" : "Car on, cannot drive yet";
+}
+
+function Progress({ op }: { op: Op }) {
   const c = useApp();
-  const runner = useRunner({ errorMs: 20_000 });
-  const d = driveState(c.status, c.ops);
-  const mine = modeMatches(d.mode, p.mode);
-  const running = mine && d.state === "running";
-  const starting = mine && d.state === "starting";
-  const stopping = mine && d.state === "stopping";
-  const pending = runner.state.phase === "pending" || starting;
-  const disabled = running || pending || stopping || (!!p.why && !mine);
-  const state = running ? "running" : pending ? "starting" : stopping ? "stopping" : p.why ? "blocked" : "idle";
-  const sub = running ? "Running" : pending ? "Starting..." : stopping ? "Stopping..." : p.why || p.summary;
+  const now = useNow(500);
+  const usual = usualSeconds(c.durations, op.kind);
+  const steps = opSteps(op, { status: c.status, linkConnected: c.link.connected, bags: c.bags });
+  return (
+    <>
+      <div class="progress-head">
+        <b>{op.title}</b>
+        <span class="num muted">
+          {elapsedLabel(now - op.startedAt)}
+          {usual !== null && `, usually about ${usual} s`}
+        </span>
+      </div>
+      <StepList steps={steps.slice(1)} />
+    </>
+  );
+}
+
+function CameraOptions() {
+  const c = useApp();
+  const { status, prefs } = c;
+  const running = !!status?.cameras.running;
+  const record = running && status?.cameras.record != null ? status.cameras.record : prefs.record_camera;
+  const locked = running || !c.prefsLoaded || !c.agentUp;
+  return (
+    <details class="camopts">
+      <summary>
+        Camera options{" "}
+        <span class="muted">
+          {record ? "recorded" : "not recorded"}, CSI {prefs.camera_csi ? "on" : "off"}, USB {prefs.camera_usb_fps ?? 60} fps
+        </span>
+      </summary>
+      <div class="camopts-body">
+        <Toggle label="Record camera" checked={record} disabled={locked} onChange={(next) => c.savePrefs({ ...prefs, record_camera: next })} />
+        <Toggle label="CSI camera" checked={prefs.camera_csi} disabled={locked} onChange={(next) => c.savePrefs({ ...prefs, camera_csi: next })} />
+        <Toggle
+          label="USB 30 fps"
+          checked={prefs.camera_usb_fps === 30}
+          disabled={locked}
+          onChange={(next) => c.savePrefs({ ...prefs, camera_usb_fps: next ? 30 : null })}
+        />
+      </div>
+      <p class="sub">
+        {running ? "Set these before Start car. " : ""}LiDAR and telemetry always record. CSI off saves CPU for ML driver runs. The lap counter needs
+        at least 30 fps.
+      </p>
+    </details>
+  );
+}
+
+// -- cautions ------------------------------------------------------------------------------------
+
+/** What is not green. Blocks come with a fix; cautions never stop anything. */
+function Cautions({ status }: { status: Status }) {
+  const c = useApp();
+  // with the car off every check is red by design, and while it starts red means nothing yet
+  if (!status.stack.running || c.quiet) return null;
+  const r = readiness(status);
+  if (r.state === "ready") return null;
+  return (
+    <ul class="cautions" aria-label="Warnings" aria-live="polite">
+      {r.blocks.map((x) => (
+        <li key={x.id} class="block">
+          <Icon name="x" />
+          <span>
+            <b>Cannot drive.</b> {cautionText(x)}. {blockFix(x)}
+          </span>
+        </li>
+      ))}
+      {r.warnings.map((x) => (
+        <li key={x.id} class={x.level === "red" ? "strong" : ""}>
+          <Icon name="warn" />
+          <span>{cautionText(x)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// -- tiles ---------------------------------------------------------------------------------------
+
+/** A reason that is fixed on the Tune tab rather than by the car. */
+const needsSetup = (why: string) => why.startsWith("Pick ") || why.startsWith("Fix ") || why.startsWith("Needs a map");
+
+function Tiles() {
+  const c = useApp();
+  const { options, prefs, status } = c;
+  const { drive } = useDriveStarter();
+  const blocked = blockedWords(c);
+  return (
+    <div class="tiles">
+      <Tile
+        mode="gap_follow"
+        label="Gap follow"
+        icon="route"
+        summary={gapSummary(prefs)}
+        blocked={blocked}
+        setup={gapWhy(prefs, options)}
+        onStart={() => drive("gap follow", gapBody(prefs) as DriveBody)}
+      />
+      <Tile
+        mode="pnp"
+        label="ML driver"
+        icon="chip"
+        summary={pnpSummary(prefs, options)}
+        blocked={blocked}
+        setup={pnpWhy(prefs, options)}
+        onStart={() => drive("ML driver", pnpBody(prefs, options) as DriveBody)}
+      />
+      <Tile
+        mode="tracker"
+        label="Racer"
+        icon="flag"
+        summary={trackerSummary(prefs)}
+        blocked={blocked}
+        setup={trackerWhy(prefs, status)}
+        onStart={() => drive("racer", trackerBody(prefs) as DriveBody)}
+      />
+    </div>
+  );
+}
+
+/** One big drive button: what it will run with, or why it cannot, or where to set it up. */
+function Tile(p: {
+  mode: string;
+  label: string;
+  icon: IconName;
+  summary: string;
+  blocked: string;
+  setup: string;
+  onStart: () => Promise<unknown>;
+}) {
+  const c = useApp();
+  // kept in the operation, not the tile, so the reason survives a tab switch
+  const op = c.ops.all().find((o) => o.kind === "drive-start" && o.target === p.mode);
+  const pending = op?.phase === "requesting" || op?.phase === "waiting";
+  const failed = op && (op.phase === "failed" || op.phase === "timeout") ? op : null;
+  const link = !pending && needsSetup(p.setup);
+  const why = p.blocked || p.setup;
+  const state = pending ? "starting" : link ? "setup" : why ? "blocked" : "idle";
+  const sub = pending ? "Starting..." : link ? p.setup : why || p.summary;
   return (
     <div class="tile-wrap">
       <button
         class={`tile ${state}`}
-        disabled={disabled}
+        disabled={pending || (!link && !!why)}
         aria-busy={pending}
         aria-label={`${p.label}: ${sub}`}
-        title={p.why || p.summary}
-        onClick={() => void runner.run(async () => (await p.onStart()) as { message?: string } | void)}
+        title={link ? "Open Tune" : why || p.summary}
+        onClick={() => (link ? c.setTab("tune") : void p.onStart().catch(() => undefined))}
       >
-        <span class="tile-ic">{pending || stopping ? <Spinner /> : <Icon name={p.icon} size={26} />}</span>
+        <span class="tile-ic">{pending ? <Spinner /> : <Icon name={link ? "sliders" : p.icon} size={24} />}</span>
         <span class="tile-name">{p.label}</span>
         <span class="tile-sub">{sub}</span>
       </button>
-      {runner.state.phase === "error" && <ErrorBadge title={runner.state.error} onClick={() => c.setTab("logs")} />}
+      {failed && <InlineError text={failed.error ?? "Did not start"} onDismiss={() => c.ops.dismiss(failed.id)} />}
+    </div>
+  );
+}
+
+// -- the run panel -------------------------------------------------------------------------------
+
+function RunPanel() {
+  const c = useApp();
+  const status = c.status!;
+  const d = driveState(status, c.ops);
+  const external = status.drive.external ?? [];
+  const mode = d.mode ?? external[0]?.mode ?? "";
+  const tag = d.mode ? runVariantTag(c.prefs, d.mode) : "";
+  const word = d.state === "starting" ? "Starting" : d.state === "stopping" ? "Stopping" : c.agentUp ? "Driving" : "Last seen driving";
+  const busy = d.state === "starting" || d.state === "stopping";
+  return (
+    <section class={`card runpanel ${busy ? "busy" : c.agentUp ? "" : "lost"}`} aria-label="Run">
+      <header>
+        {busy ? <Spinner /> : c.agentUp ? <span class="ldot pulse" /> : <Icon name="warn" size={16} />}
+        <h2>
+          <span role="status">
+            {word} {modeLabel(mode)}
+          </span>
+        </h2>
+        {tag && <span class="tag quiet" title="From the saved Tune settings">{tag}</span>}
+        {external.length > 0 && <span class="tag quiet">terminal</span>}
+        <Elapsed />
+      </header>
+      <Speed />
+      <dl class="run-stats">
+        <Laps />
+        <Battery />
+      </dl>
+      <Cautions status={status} />
+      {modeMatches(d.mode, "park") && d.state === "running" && <ParkControls />}
+      <StopDriving />
+      <ActionButton
+        label="Mark"
+        icon="flag"
+        pendingLabel="Marking..."
+        successLabel="Marked"
+        block
+        title="Mark this moment in the bag, for example when the car clicks or wobbles"
+        ariaLabel="Mark this moment in the bag"
+        onAction={() => c.api.markRun()}
+      />
+      <div class="sub center">Software stop (Esc). The radio kill always works.</div>
+    </section>
+  );
+}
+
+function StopDriving() {
+  const c = useApp();
+  const stopping = !!c.ops.activeOf("stop-all");
+  // never disabled: every press sends again
+  return (
+    <button class="btn stop-driving block" aria-busy={stopping} onClick={() => void c.stopAll().catch(() => undefined)}>
+      {stopping ? <Spinner /> : <Icon name="stop" />}
+      {stopping ? "Stopping..." : "Stop driving"}
+    </button>
+  );
+}
+
+function Elapsed() {
+  const c = useApp();
+  const now = useNow(1000);
+  if (c.driveSince === null) return null;
+  return (
+    <span class="elapsed num" title="Since this app saw the drive running">
+      {elapsedLabel(now - c.driveSince)}
+    </span>
+  );
+}
+
+function Speed() {
+  const c = useApp();
+  const now = useNow(200);
+  const s = freshness(c.live.speed, now);
+  return (
+    <div class={`run-speed ${s.stale ? "stale" : ""}`}>
+      <span class="num">{fmt(s.value, 2)}</span>
+      <small>
+        m/s{s.stale ? `, ${ageLabel(s.ageS)}` : ""}
+      </small>
+    </div>
+  );
+}
+
+function Stat({ label, value, stale }: { label: string; value: string; stale?: boolean }) {
+  return (
+    <div class={`stat ${stale ? "stale" : ""}`}>
+      <dt>{label}</dt>
+      <dd class="num">{value}</dd>
+    </div>
+  );
+}
+
+function Laps() {
+  const c = useApp();
+  const now = useNow(200);
+  const f = freshness(c.live.lap, now);
+  // a count left over from before this drive is not this drive's
+  const lap = c.live.lap && c.driveSince !== null && c.live.lap.at >= c.driveSince ? f.value : null;
+  const age = lap && f.stale ? ` (${ageLabel(f.ageS)})` : "";
+  const time = (s: number | null | undefined) => (s === null || s === undefined ? "--" : `${s.toFixed(2)} s`);
+  return (
+    <>
+      <Stat label={`Laps${age}`} value={lap ? String(lap.laps) : "--"} stale={!lap || f.stale} />
+      <Stat label="Last lap" value={time(lap?.lastLapS)} stale={!lap || f.stale} />
+      <Stat label="Best lap" value={time(lap?.bestLapS)} stale={!lap || f.stale} />
+    </>
+  );
+}
+
+function Battery() {
+  const c = useApp();
+  const now = useNow(200);
+  const f = freshness(c.live.voltage, now);
+  const b = batteryReading(f.value, { ...DEFAULT_BATTERY, cells: c.status?.thresholds.battery_cells ?? 3 });
+  const word = f.value === null || f.stale ? "" : batteryWord(b.level);
+  return (
+    <div class={`stat ${f.stale ? "stale" : word ? `lvl-${b.level}` : ""}`}>
+      <dt>Battery{f.stale && f.value !== null ? ` (${ageLabel(f.ageS)})` : ""}</dt>
+      <dd class="num">
+        {f.value === null ? "--" : `${f.value.toFixed(1)} V`}
+        {word && ` ${word}`}
+      </dd>
     </div>
   );
 }

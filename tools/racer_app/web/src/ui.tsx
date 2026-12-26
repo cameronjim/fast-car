@@ -5,8 +5,8 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type Outcome, type ToastStore } from "./feedback";
 import { useRunner, useStore } from "./ctx";
-import type { Op, Step } from "./ops";
-import { elapsedLabel, type PillView } from "./view";
+import type { Step } from "./ops";
+import type { PillView } from "./view";
 
 // -- icons -------------------------------------------------------------------------------------
 
@@ -79,18 +79,22 @@ export function SkeletonCard({ lines = 3 }: { lines?: number }) {
   );
 }
 
-export function Pill({ view, onClick, class: cls }: { view: PillView; onClick?: () => void; class?: string }) {
+export function Pill({ view, onClick, class: cls, icon }: { view: PillView; onClick?: () => void; class?: string; icon?: IconName }) {
   const lvl = view.level === "busy" ? "busy" : view.level === "neutral" ? "" : `lvl-${view.level}`;
-  const c = `pill ${lvl} ${cls ?? ""}`;
+  const c = `pill ${lvl} ${icon ? "has-icon" : ""} ${cls ?? ""}`;
+  const body = (
+    <>
+      {view.level === "busy" ? <Spinner /> : icon ? <Icon name={icon} size={14} /> : null}
+      <span class="pill-text">{view.text}</span>
+    </>
+  );
   return onClick ? (
     <button class={c} title={view.title} onClick={onClick}>
-      {view.level === "busy" && <Spinner />}
-      {view.text}
+      {body}
     </button>
   ) : (
     <span class={c} title={view.title}>
-      {view.level === "busy" && <Spinner />}
-      {view.text}
+      {body}
     </span>
   );
 }
@@ -224,11 +228,21 @@ export function ActionButton(p: ActionButtonProps) {
         (p.onErrorBadge ? (
           <ErrorBadge title={s.error} onClick={p.onErrorBadge} />
         ) : (
-          <div class="inline-error" role="alert">
-            <Icon name="warn" />
-            <span>{s.error}</span>
-          </div>
+          <InlineError text={s.error} onDismiss={() => runner.reset()} />
         ))}
+    </div>
+  );
+}
+
+/** Why an action failed, under the control that was pressed. */
+export function InlineError({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  return (
+    <div class="inline-error" role="alert">
+      <Icon name="warn" />
+      <span>{text}</span>
+      <button class="dismiss" onClick={onDismiss} aria-label="Dismiss">
+        <Icon name="x" />
+      </button>
     </div>
   );
 }
@@ -244,7 +258,7 @@ export function ErrorBadge({ title, onClick, count }: { title?: string; onClick:
 }
 
 /** A status light: a big icon, a label and one word. */
-export function Light(p: { label: string; level: "green" | "amber" | "red" | "off"; text: string; icon: IconName; busy?: boolean }) {
+export function Light(p: { label: string; level: "green" | "amber" | "red" | "off" | "info"; text: string; icon: IconName; busy?: boolean }) {
   return (
     <div class={`light lvl-${p.level}`} role="status" aria-label={`${p.label}: ${p.text}`}>
       <span class="light-ic"><Icon name={p.icon} size={22} /></span>
@@ -268,7 +282,7 @@ export function Toggle(p: {
   title?: string;
   onErrorBadge?: () => void;
 }) {
-  const runner = useRunner({ errorMs: 6000 });
+  const runner = useRunner();
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
   const s = runner.state;
   const shown = optimistic ?? p.checked;
@@ -297,12 +311,7 @@ export function Toggle(p: {
         {s.phase === "success" && <span class="lvl-green"><Icon name="check" size={16} /></span>}
         {s.phase === "error" && p.onErrorBadge && <ErrorBadge title={s.error} onClick={p.onErrorBadge} />}
       </label>
-      {s.phase === "error" && !p.onErrorBadge && (
-        <div class="inline-error" role="alert">
-          <Icon name="warn" />
-          <span>{s.error}</span>
-        </div>
-      )}
+      {s.phase === "error" && !p.onErrorBadge && <InlineError text={s.error} onDismiss={() => runner.reset()} />}
     </div>
   );
 }
@@ -319,33 +328,6 @@ export function StepList({ steps }: { steps: Step[] }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-export function OpRow({ op, steps, now, onDismiss, onLogs }: { op: Op; steps: Step[]; now: number; onDismiss: () => void; onLogs?: () => void }) {
-  const active = op.phase === "requesting" || op.phase === "waiting";
-  const end = op.finishedAt ?? now;
-  const failed = op.phase === "failed" || op.phase === "timeout";
-  return (
-    <div class={`op ${op.phase}`} role="status" aria-live="polite">
-      <header>
-        {active && <Spinner />}
-        {op.phase === "confirmed" && <span class="lvl-green"><Icon name="check" size={16} /></span>}
-        {failed && <span class="lvl-red"><Icon name="warn" size={16} /></span>}
-        <b>
-          {op.title}
-          {op.phase === "confirmed" ? ": done" : op.phase === "timeout" ? ": timed out" : op.phase === "failed" ? ": failed" : "..."}
-        </b>
-        <span class="elapsed num">{elapsedLabel(end - op.startedAt)}</span>
-        {!active && (
-          <button class="btn ghost sm" onClick={onDismiss} aria-label="Dismiss">
-            <Icon name="x" />
-          </button>
-        )}
-      </header>
-      <StepList steps={steps} />
-      {op.error && (onLogs ? <ErrorBadge title={op.error} onClick={onLogs} /> : <div class="reason">{op.error}</div>)}
-    </div>
   );
 }
 

@@ -1,7 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { DemoCar } from "./demoAgent";
-import { OpsStore, opSteps, TIMEOUT_MS, type Snapshot } from "./ops";
+import {
+  doneText,
+  OpsStore,
+  opSteps,
+  recordDuration,
+  STOP_UNCONFIRMED_MS,
+  stopPhase,
+  TIMEOUT_MS,
+  usualSeconds,
+  type Snapshot,
+} from "./ops";
+import { SETTLE_MS } from "./view";
 
 function setup() {
   let now = 1_000_000;
@@ -89,17 +100,54 @@ describe("optimistic start: requested -> container -> nodes -> recorder -> ready
     expect(states(opSteps(op, t.snap()))).toEqual(["done", "done", "failed", "todo", "todo"]);
   });
 
-  it("a timeout at the last step says which required checks are red", async () => {
+  it("a low battery never fails the start: confirmed, with warnings", async () => {
     const t = setup();
     t.car.lowBattery = true;
     t.store.begin({ kind: "stack-start" }, () => Promise.resolve({ ok: true }));
     await t.flush();
     t.car.containerUp = t.car.nodesUp = t.car.recorderUp = true;
-    t.advance(TIMEOUT_MS["stack-start"] + 1);
     t.store.tick(t.snap());
     const op = t.store.all()[0];
-    expect(op.phase).toBe("timeout");
-    expect(op.error).toContain("Not ready: Battery");
+    expect(op.phase).toBe("confirmed");
+    expect(op.warned).toBe(true);
+    expect(doneText("stack-start", op.warned)).toBe("Car ready, with warnings");
+    expect(doneText("stack-start", false)).toBe("Car ready");
+  });
+
+  it("waits for a silent LiDAR or VESC, but only for the settle time", async () => {
+    const t = setup();
+    t.car.containerUp = t.car.nodesUp = t.car.recorderUp = true;
+    const silent = () => {
+      const s = t.car.status();
+      s.checks.checks = s.checks.checks.map((c) => (c.id === "vesc" ? { ...c, level: "red" as const } : c));
+      return t.snap({ status: s });
+    };
+    t.store.begin({ kind: "stack-start" }, () => Promise.resolve({ ok: true }));
+    await t.flush();
+    t.store.tick(silent());
+    t.advance(SETTLE_MS - 1);
+    t.store.tick(silent());
+    expect(t.store.all()[0].phase).toBe("waiting");
+    t.advance(1);
+    t.store.tick(silent());
+    expect(t.store.all()[0]).toMatchObject({ phase: "confirmed", warned: true });
+  });
+
+  it("is not ready while something hard is red", async () => {
+    const t = setup();
+    t.car.containerUp = t.car.nodesUp = t.car.recorderUp = true;
+    const full = () => {
+      const s = t.car.status();
+      s.checks.checks = s.checks.checks.map((c) => (c.id === "disk" ? { ...c, level: "red" as const } : c));
+      return t.snap({ status: s });
+    };
+    t.store.begin({ kind: "stack-start" }, () => Promise.resolve({ ok: true }));
+    await t.flush();
+    t.store.tick(full());
+    t.advance(TIMEOUT_MS["stack-start"] + 1);
+    t.store.tick(full());
+    expect(t.store.all()[0].phase).toBe("timeout");
+    expect(t.store.all()[0].error).toContain("Blocked: Disk space");
   });
 
   it("times out with a plain message when the car never answers", async () => {
@@ -194,17 +242,99 @@ describe("drives and STOP ALL", () => {
     expect(t.store.all()[0].phase).toBe("waiting");
   });
 
-  it("STOP ALL confirms only when the car reports nothing driving", async () => {
+  it("STOP ALL confirms only on a status asked for after the reply that shows nothing driving", async () => {
     const t = setup();
     t.car.containerUp = t.car.nodesUp = t.car.recorderUp = true;
-    t.car.driveMode = "gap_follow";
+    t.car.driveMode = null;
+    const before = t.clock();
+    t.advance(10);
     t.store.begin({ kind: "stop-all" }, () => Promise.resolve({ ok: true }));
     await t.flush();
-    t.store.tick(t.snap());
+    t.store.tick(t.snap({ polledAt: before })); // asked before the reply: says nothing
+    expect(t.store.all()[0].phase).toBe("waiting");
+    t.car.driveMode = "gap_follow";
+    t.store.tick(t.snap({ polledAt: t.clock() }));
     expect(t.store.all()[0].phase).toBe("waiting");
     t.car.driveMode = null;
-    t.store.tick(t.snap());
+    t.store.tick(t.snap({ polledAt: t.clock() }));
     expect(t.store.all()[0].phase).toBe("confirmed");
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("stopped");
+  });
+
+  it("STOP without a reply yet is confirmed by two statuses in a row, not by one", () => {
+    const t = setup();
+    t.car.containerUp = t.car.nodesUp = t.car.recorderUp = true;
+    t.car.driveMode = null;
+    t.store.begin({ kind: "stop-all" }, () => new Promise(() => undefined));
+    t.advance(1000);
+    const first = t.snap({ polledAt: t.clock() });
+    t.store.tick(first);
+    t.store.tick(first); // the watchdog ticks with the same status: still one answer
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("sending");
+    t.advance(1000);
+    t.car.driveMode = "gap_follow"; // driving after all: start counting again
+    t.store.tick(t.snap({ polledAt: t.clock() }));
+    t.car.driveMode = null;
+    t.advance(1000);
+    t.store.tick(t.snap({ polledAt: t.clock() }));
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("sending");
+    t.advance(1000);
+    t.store.tick(t.snap({ polledAt: t.clock() }));
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("stopped");
+  });
+
+  it("STOP during a drive start waits for the reply: the drive may not have appeared yet", () => {
+    const t = setup();
+    t.car.driveMode = null;
+    t.store.begin({ kind: "stop-all", startInFlight: true }, () => new Promise(() => undefined));
+    for (let i = 0; i < 3; i++) {
+      t.advance(1000);
+      t.store.tick(t.snap({ polledAt: t.clock() }));
+    }
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("sending");
+  });
+
+  it("every STOP press is a new request, even while one is out", () => {
+    const t = setup();
+    const send = vi.fn(() => new Promise(() => undefined));
+    t.store.begin({ kind: "stop-all" }, send);
+    t.store.begin({ kind: "stop-all" }, send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(t.store.all()).toHaveLength(1);
+  });
+
+  it("the button says sending, then not confirmed, and stopped only when the car says so", async () => {
+    const t = setup();
+    expect(stopPhase(undefined, 0)).toBe("idle");
+    t.store.begin({ kind: "stop-all" }, () => Promise.reject(new Error("cannot reach the car")));
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("sending");
+    expect(stopPhase(t.store.all()[0], t.clock() + STOP_UNCONFIRMED_MS)).toBe("unconfirmed");
+    await t.flush();
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("unconfirmed");
+    t.advance(1000);
+    t.store.tick(t.snap({ polledAt: t.clock() })); // the car is back and nothing drives
+    expect(stopPhase(t.store.all()[0], t.clock())).toBe("stopped");
+  });
+
+  it("whenDone resolves with the finished operation, or null when it was dismissed", async () => {
+    const t = setup();
+    const a = t.store.begin({ kind: "cameras-start" }, () => Promise.resolve())!;
+    const done = t.store.whenDone(a.id);
+    t.car.cameras = true;
+    t.store.tick(t.snap());
+    expect((await done)?.phase).toBe("confirmed");
+    const b = t.store.begin({ kind: "drive-start" }, () => new Promise(() => undefined))!;
+    const gone = t.store.whenDone(b.id);
+    t.store.dismiss(b.id);
+    expect(await gone).toBeNull();
+  });
+
+  it("remembers the last five durations and gives the middle one", () => {
+    let h = {};
+    expect(usualSeconds(h, "stack-start")).toBeNull();
+    for (const ms of [90_000, 10_000, 12_000, 11_000, 14_000, 13_000]) h = recordDuration(h, "stack-start", ms);
+    expect((h as Record<string, number[]>)["stack-start"]).toHaveLength(5);
+    expect(usualSeconds(h, "stack-start")).toBe(12);
   });
 
   it("notifies subscribers on every change", async () => {

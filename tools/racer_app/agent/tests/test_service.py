@@ -6,6 +6,7 @@ import pytest
 from conftest import TOKEN
 from fastapi.testclient import TestClient
 from racer_agent.service import FAIL_LIMIT, create_app, is_lan
+from test_controller_drive import detached_execs
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -154,19 +155,47 @@ def test_camera_routes(env, client):
     assert client.post("/api/cameras/stop", headers=AUTH).status_code == 200
 
 
-def test_drive_route_and_override_error_shape(env, client):
+def test_drive_route_warns_and_accepts_old_override_fields(env, client):
     env.running_car()
     env.world.free_gb = 10.0
     r = client.post("/api/drive/start", headers=AUTH, json={"mode": "wall_follow"})
-    assert r.status_code == 409
-    assert r.json()["overridable"] is True and r.json()["failing"] == ["disk"]
+    assert r.status_code == 200
+    assert [w["id"] for w in r.json()["warnings"]] == ["disk"] and "override" not in r.json()
+    assert client.post("/api/stop").json()["was_running"] is True
     r = client.post(
         "/api/drive/start",
         headers=AUTH,
         json={"mode": "wall_follow", "override": True, "override_reason": "bench"},
     )
-    assert r.status_code == 200 and r.json()["override"] is True
+    assert r.status_code == 200 and r.json()["warnings"]
+    assert "override" not in env.last_log()
     assert client.post("/api/stop").json()["was_running"] is True
+
+
+def test_park_route_accepts_old_override_fields(env, client):
+    env.running_car()
+    assert client.post("/api/drive/start", headers=AUTH, json={"mode": "park"}).status_code == 200
+    for body in ({}, {"override": True, "override_reason": "bench"}):
+        r = client.post("/api/park/start", headers=AUTH, json=body)
+        assert r.status_code == 200 and r.json()["warnings"] == []
+
+
+@pytest.mark.parametrize("broken", ["stack", "recorder", "disk"])
+def test_each_hard_red_refuses_even_with_override_true(env, client, broken):
+    if broken != "stack":
+        env.running_car()
+    if broken == "recorder":
+        env.world.recorder = False
+    if broken == "disk":
+        env.world.free_gb = 2.0
+    r = client.post(
+        "/api/drive/start",
+        headers=AUTH,
+        json={"mode": "wall_follow", "override": True, "override_reason": "pls"},
+    )
+    assert r.status_code == 409 and r.json()["overridable"] is False
+    assert broken in r.json()["failing"]
+    assert not detached_execs(env)
 
 
 def test_drive_route_refuses_without_a_recorder(env, client):

@@ -1,5 +1,6 @@
 // Wiring from the ROS link to one mutable "latest values" object the dashboard reads.
 
+import { addLap, emptyLaps, Ring, type LapHistory } from "./history";
 import type { RosSource, Unsubscribe } from "./ros";
 import {
   bytesToBlobUrl,
@@ -44,6 +45,10 @@ export interface Live {
   camCsi: string | null;
   /** False while the camera preview is unsubscribed because a run is active. */
   camerasOn: boolean;
+  /** The last 60 s, for the trend lines. */
+  speedHistory: Ring;
+  voltageHistory: Ring;
+  laps: LapHistory;
 }
 
 export function emptyLive(): Live {
@@ -64,6 +69,9 @@ export function emptyLive(): Live {
     camUsb: null,
     camCsi: null,
     camerasOn: true,
+    speedHistory: new Ring(),
+    voltageHistory: new Ring(),
+    laps: emptyLaps(),
   };
 }
 
@@ -119,12 +127,17 @@ export function startLive(
   const unsubs: Unsubscribe[] = [];
   const num = (topic: string, key: "voltage" | "currentIn" | "tempFet" | "tempMotor") =>
     ros.subscribe<FloatMsg>(topic, (m) => {
-      live[key] = { value: m.data, at: now() };
+      const at = now();
+      live[key] = { value: m.data, at };
+      if (key === "voltage") live.voltageHistory.push(at, m.data);
     });
 
   unsubs.push(
     ros.subscribe<OdometryLike>("/odom/wheel", (m) => {
-      live.speed = { value: speedFromOdom(m), at: now() };
+      const at = now();
+      const value = speedFromOdom(m);
+      live.speed = { value, at };
+      live.speedHistory.push(at, value);
     }),
     ros.subscribe<DriveLike>("/drive", (m) => {
       live.steering = { value: steeringFromDrive(m), at: now() };
@@ -138,7 +151,9 @@ export function startLive(
     }),
     ros.subscribe<StringMsg>("/lap/status", (m) => {
       const lap = parseLapStatus(m.data);
-      if (lap) live.lap = { value: lap, at: now() };
+      if (!lap) return;
+      live.lap = { value: lap, at: now() };
+      live.laps = addLap(live.laps, lap, now());
     }),
     ros.subscribe<LaserScanLike>("/scan", (m) => {
       live.scan = { value: m, at: now() };

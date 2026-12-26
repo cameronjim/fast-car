@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BagsReply } from "./api";
-import { carHost, copyCommand, diskBar, fmtGb, fmtRunDate } from "./data";
+import { carHost, copyCommand, diskBar, fmtGb, fmtRunDate, groupByDay } from "./data";
 import { modeLabel } from "./view";
 
 const reply = (over: Partial<BagsReply> = {}): BagsReply => ({
@@ -79,5 +79,15 @@ describe("formatting", () => {
     expect(modeLabel("tracker:track:gym_oval")).toBe("Racer");
     expect(modeLabel("gap_follow (started from a terminal)")).toBe("Gap follow");
     expect(modeLabel("something_new")).toBe("something_new");
+  });
+});
+
+describe("groupByDay", () => {
+  it("groups by day, newest first", () => {
+    const at = (d: number, h: number) => ({ mtime: new Date(2026, 10, d, h).getTime() / 1000 });
+    const g = groupByDay([at(11, 9), at(12, 8), at(12, 15)], "en-GB");
+    expect(g.map((x) => x.runs.length)).toEqual([2, 1]);
+    expect(g[0].day).toMatch(/12 November/);
+    expect(g[0].runs[0].mtime).toBeGreaterThan(g[0].runs[1].mtime);
   });
 });

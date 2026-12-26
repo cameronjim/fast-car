@@ -3,19 +3,23 @@ import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ActionReply, Api, BagInfo, BagsReply, LogEntry, Options, Prefs, Status } from "./api";
 import { ActionRunner, type RunnerOptions } from "./feedback";
 import type { ToastStore } from "./feedback";
-import type { BeginSpec, OpsStore } from "./ops";
+import type { BeginSpec, DurationHistory, OpsStore } from "./ops";
 import type { ProblemStore } from "./problems";
+import type { Live } from "./live";
 import type { LinkStatus } from "./ros";
 import type { IconName } from "./ui";
 
-export type TabId = "drive" | "tune" | "live" | "data" | "logs" | "system";
-/** The sidebar, top to bottom. System sits apart at the bottom, like a settings gear. */
+export type TabId = "drive" | "live" | "tune" | "data" | "system";
+/** The parts of the System tab. */
+export type SystemSection = "health" | "services" | "logs";
+/** Where setTab can go: a tab, or straight to a part of System. */
+export type NavTarget = TabId | SystemSection;
+/** The sidebar, top to bottom, by task. System sits apart at the bottom, like a settings gear. */
 export const TABS: { id: TabId; label: string; icon: IconName }[] = [
   { id: "drive", label: "Drive", icon: "wheel" },
-  { id: "tune", label: "Tune", icon: "sliders" },
   { id: "live", label: "Live", icon: "pulse" },
-  { id: "data", label: "Data", icon: "disk" },
-  { id: "logs", label: "Logs", icon: "list" },
+  { id: "tune", label: "Tune", icon: "sliders" },
+  { id: "data", label: "Runs", icon: "disk" },
   { id: "system", label: "System", icon: "gear" },
 ];
 
@@ -47,16 +51,26 @@ export interface Ctx {
   linkLastSeen: number | null;
   ops: OpsStore;
   toasts: ToastStore;
-  /** Date.now() at this render (the app redraws five times a second). */
-  now: number;
+  /** The latest live values. Mutable: a component that shows them re-reads them with useNow(). */
+  live: Live;
   refresh: () => void;
-  /** Run a request, toast its outcome, refresh, and rethrow so the button shows the error. */
+  /** Run a request, refresh, record a failure, and rethrow so the button shows the error. */
   act: (fn: () => Promise<ActionReply>, title?: string) => Promise<ActionReply>;
-  /** Like act, but also shows the target state at once with a timeline (see ops.ts). */
+  /**
+   * Like act, but also shows the target state at once with a timeline (see ops.ts). Resolves when
+   * the car reports the target state, rejects with the reason when it does not.
+   */
   runOp: (spec: BeginSpec, fn: () => Promise<ActionReply>) => Promise<ActionReply>;
   stopAll: () => Promise<ActionReply>;
-  setTab: (t: TabId) => void;
+  tab: TabId;
+  section: SystemSection;
+  setTab: (t: NavTarget) => void;
   carName: string;
+  /** The stack is starting or stopping: red checks are not problems yet. */
+  quiet: boolean;
+  /** When this app first saw the current drive, or null. */
+  driveSince: number | null;
+  durations: DurationHistory;
   /** Where the token is kept, and a warning when it is not the keychain (desktop only). */
   tokenWhere: string;
   tokenNote: string | null;
@@ -64,6 +78,22 @@ export interface Ctx {
 
 export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = (): Ctx => useContext(AppCtx);
+
+/**
+ * Date.now(), re-rendering the calling component every `ms`. Only the parts that show live values
+ * or ages use it, so the rest of the page does not redraw. Ask for the slowest rate that reads
+ * well: 200 for moving values, 1000 for ages and elapsed times.
+ */
+export function useNow(ms = 1000): number {
+  const [, set] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!document.hidden) set((n) => n + 1);
+    }, ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return Date.now();
+}
 
 /** Re-render when any of the stores' subscribe() fires. */
 export function useStore(sub: (cb: () => void) => () => void): void {

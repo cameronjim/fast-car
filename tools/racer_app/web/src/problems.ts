@@ -66,10 +66,11 @@ export class ProblemStore {
 
 /**
  * Checks that are red right now and matter: only while the stack runs (with the stack off, its
- * own checks are red by design, and that is a state, not a problem).
+ * own checks are red by design, and that is a state, not a problem) and not while it is starting
+ * or stopping (`quiet`).
  */
-export function liveProblems(status: Status | null, now: number): Problem[] {
-  if (!status?.stack.running) return [];
+export function liveProblems(status: Status | null, now: number, quiet = false): Problem[] {
+  if (!status?.stack.running || quiet) return [];
   return status.checks.checks
     .filter((c) => c.required && c.level === "red")
     .map((c) => ({ key: `check:${c.id}`, at: now, title: c.label, detail: c.detail, kind: "live" as const }));

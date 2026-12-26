@@ -23,7 +23,7 @@ export function DataTab() {
     } catch {
       // No clipboard (plain http on a phone): show the command so it can be copied by hand.
       c.setLastOutput({ title: `Copy ${name}`, text });
-      c.setTab("logs");
+      c.setTab("health");
     }
   };
 
@@ -42,7 +42,7 @@ export function DataTab() {
             confirm="Prune docker?"
             title="docker image prune -f and docker builder prune -f. Runs are not touched."
             disabled={!c.agentUp}
-            onErrorBadge={() => c.setTab("logs")}
+            onErrorBadge={() => c.setTab("health")}
             onAction={async () => {
               try {
                 const r = await c.act(() => c.api.cleanup(), "Clean up");
@@ -122,7 +122,7 @@ export function DataTab() {
                     class="iconish"
                     disabled={b.active || !c.agentUp}
                     title={b.active ? "Being recorded" : "Delete for good"}
-                    onErrorBadge={() => c.setTab("logs")}
+                    onErrorBadge={() => c.setTab("health")}
                     onAction={() => c.act(() => c.api.deleteBag(b.name), `Delete ${b.name}`)}
                   />
                 </div>

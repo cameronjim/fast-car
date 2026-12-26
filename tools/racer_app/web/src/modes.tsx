@@ -130,7 +130,7 @@ export function ModeCard(p: {
           disabled={stopping}
           onAction={() => c.stopAll()}
           ariaLabel={`Stop ${p.title}`}
-          onErrorBadge={() => c.setTab("logs")}
+          onErrorBadge={() => c.setTab("health")}
         />
       ) : (
         <ActionButton
@@ -144,7 +144,7 @@ export function ModeCard(p: {
           title={why || undefined}
           onAction={p.onStart}
           ariaLabel={`Start ${p.title}`}
-          onErrorBadge={() => c.setTab("logs")}
+          onErrorBadge={() => c.setTab("health")}
         />
       )}
       <div class="why" aria-live="polite">

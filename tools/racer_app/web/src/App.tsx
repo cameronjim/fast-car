@@ -14,14 +14,13 @@ import {
   type TokenStore,
 } from "./api";
 import { OpsTray, ReconnectBanner, Sidebar, StopBar, TopBar } from "./chrome";
-import { AppCtx, TABS, useStore, type Ctx, type TabId } from "./ctx";
+import { AppCtx, TABS, useStore, type Ctx, type NavTarget, type SystemSection, type TabId } from "./ctx";
 import { carHost } from "./data";
 import { DataTab } from "./DataTab";
 import { DriveTab } from "./DriveTab";
 import { ConnectionTracker, errorText, ToastStore } from "./feedback";
 import { emptyLive, startLive } from "./live";
 import { LiveTab } from "./LiveTab";
-import { LogsTab } from "./LogsTab";
 import type { VehicleInfo } from "./model";
 import { doneText, opTitle, OpsStore } from "./ops";
 import { DEFAULT_PREFS } from "./prefs";
@@ -82,7 +81,6 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   const agentConn = useRef(new ConnectionTracker(2)).current;
   const linkConn = useRef(new ConnectionTracker(1)).current;
   const seq = useRef(0);
-  const [, setTick] = useState(0);
   const [needLogin, setNeedLogin] = useState(!api.hasToken());
   const [rejected, setRejected] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -100,14 +98,17 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   const [link, setLink] = useState<LinkStatus>({ connected: false, topics: [] });
   const [linkLastSeen, setLinkLastSeen] = useState<number | null>(null);
   const [tab, setTabState] = useState<TabId>(loadTab);
+  const [section, setSection] = useState<SystemSection>("health");
   const latest = useRef({ status, link, bags });
   latest.current = { status, link, bags };
 
-  const setTab = (t: TabId) => {
-    // leaving Logs: what was listed there has been seen, so the badge clears
-    if (tab === "logs" && t !== "logs") problems.markSeen();
-    setTabState(t);
-    saveTab(t);
+  const setTab = (t: NavTarget) => {
+    // leaving Health: what was listed there has been seen, so the badge clears
+    if (tab === "system" && section === "health" && t !== "health") problems.markSeen();
+    const next: TabId = t === "health" || t === "services" || t === "logs" ? "system" : t;
+    if (next !== t) setSection(t as SystemSection);
+    setTabState(next);
+    saveTab(next);
   };
 
   api.onUnauthorized = () => {
@@ -222,21 +223,14 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
       const now = Date.now();
       const change = linkConn.set(s.connected, now);
       setLink(s);
-      if (s.connected) setLinkLastSeen(now);
-      else if (change === "lost" && latest.current.status?.stack.running) toasts.push("Live data link lost", "error");
+      if (s.connected || change === "lost") setLinkLastSeen(now);
+      if (change === "lost" && latest.current.status?.stack.running) toasts.push("Live data link lost", "error");
       latest.current = { ...latest.current, link: s };
       tickOps({ link: s });
     });
     const stop = startLive(ros, live, () => !document.hidden, () => runActive(latest.current.status, ops));
     ros.connect();
-    const redraw = setInterval(() => setTick((t) => t + 1), 200);
-    // While connected the "last seen" time follows the clock.
-    const seen = setInterval(() => {
-      if (linkConn.state.up) setLinkLastSeen(Date.now());
-    }, 1000);
     return () => {
-      clearInterval(redraw);
-      clearInterval(seen);
       stop();
       off();
       ros.close();
@@ -327,11 +321,13 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
     linkLastSeen,
     ops,
     toasts,
-    now: Date.now(),
+    live,
     refresh: refreshAll,
     act,
     runOp,
     stopAll,
+    tab,
+    section,
     setTab,
     carName: carName ?? "Racer",
     tokenWhere: tokenWhere(tokenStorage),
@@ -341,16 +337,15 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   return (
     <AppCtx.Provider value={ctx}>
       <div class="app shell">
-        <TopBar live={live} onTab={setTab} tab={tab} />
+        <TopBar />
         <Sidebar tab={tab} onTab={setTab} />
         <main class={`page ${agentUp ? "" : "offline"}`} aria-label={tab}>
           <ReconnectBanner />
-          <OpsTray tab={tab} />
+          <OpsTray />
           {tab === "drive" && <DriveTab />}
           {tab === "tune" && <TuneTab />}
-          {tab === "live" && <LiveTab live={live} vehicle={vehicle} />}
+          {tab === "live" && <LiveTab vehicle={vehicle} />}
           {tab === "data" && <DataTab />}
-          {tab === "logs" && <LogsTab />}
           {tab === "system" && <SystemTab />}
         </main>
         <Toasts store={toasts} />

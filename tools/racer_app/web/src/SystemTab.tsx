@@ -3,8 +3,8 @@
 // token, and the less common drive modes (park, wall follow, ML policy, spiderbot).
 
 import { useState } from "preact/hooks";
-import { useApp } from "./ctx";
-import { OtherDrives } from "./modes";
+import { useApp, useNow, type SystemSection } from "./ctx";
+import { HealthSection, LogsSection } from "./LogsTab";
 import { ActionButton, Card, SkeletonCard, StateBadge, Toggle } from "./ui";
 import { elapsedLabel, serviceState, stackState, type ServiceState } from "./view";
 
@@ -15,8 +15,31 @@ function badge(st: ServiceState | "restarting", on = "Running", off = "Off") {
   return <StateBadge kind={st === "stopping" ? "stopping" : "starting"}>{text}</StateBadge>;
 }
 
+const SECTIONS: { id: SystemSection; label: string }[] = [
+  { id: "health", label: "Health" },
+  { id: "services", label: "Services" },
+  { id: "logs", label: "Logs" },
+];
+
 export function SystemTab() {
   const c = useApp();
+  return (
+    <div class="stack-col">
+      <div class="seg" role="group" aria-label="System sections">
+        {SECTIONS.map((s) => (
+          <button key={s.id} aria-pressed={c.section === s.id} onClick={() => c.setTab(s.id)}>{s.label}</button>
+        ))}
+      </div>
+      {c.section === "health" && <HealthSection />}
+      {c.section === "services" && <ServicesSection />}
+      {c.section === "logs" && <LogsSection />}
+    </div>
+  );
+}
+
+function ServicesSection() {
+  const c = useApp();
+  const now = useNow(1000);
   const { status, options, api } = c;
   const [lidar, setLidar] = useState(true);
   const [vesc, setVesc] = useState(true);
@@ -102,7 +125,7 @@ export function SystemTab() {
         </div>
         {stopOp && (
           <div class="hint" role="status">
-            Closing the bag, {elapsedLabel(c.now - stopOp.startedAt)} so far. A big bag takes a few minutes. Do not unplug anything.
+            Closing the bag, {elapsedLabel(now - stopOp.startedAt)} so far. A big bag takes a few minutes. Do not unplug anything.
           </div>
         )}
         {stack === "on" && (
@@ -224,8 +247,6 @@ export function SystemTab() {
         {c.tokenNote && <div class="warnline">{c.tokenNote}</div>}
       </Card>
 
-      <h3 class="section span-all">More drives</h3>
-      <OtherDrives />
     </div>
   );
 }

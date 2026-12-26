@@ -10,17 +10,16 @@ import { ActionButton, Card, Skeleton } from "./ui";
 
 const OPENED_S = Date.now() / 1000;
 
-export function LogsTab() {
+/** System > Health: what is wrong now, and the pre-drive checks. */
+export function HealthSection() {
   const c = useApp();
   useStore((cb) => c.problems.subscribe(cb));
-  const loading = !c.status;
-
   // Opening Logs counts as having seen the problems: the badge clears, the list stays.
   useEffect(() => {
     c.problems.markSeen();
   }, []);
 
-  const live = liveProblems(c.status, c.now);
+  const live = liveProblems(c.status, Date.now());
   const mine = c.problems.all();
   const fromAgent = failedActions(c.log, OPENED_S - 3600).filter(
     (a) => !mine.some((m) => Math.abs(m.at - a.at) < 3000 && m.detail === a.detail),
@@ -55,7 +54,16 @@ export function LogsTab() {
       </Card>
 
       <ChecksTab />
+    </div>
+  );
+}
 
+/** System > Logs: what the app asked the car to do, and the raw output. */
+export function LogsSection() {
+  const c = useApp();
+  const loading = !c.status;
+  return (
+    <div class="grid wide">
       {c.lastOutput && (
         <Card
           title={c.lastOutput.title}

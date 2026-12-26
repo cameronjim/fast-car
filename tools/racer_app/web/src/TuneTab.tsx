@@ -105,7 +105,7 @@ export function TuneTab() {
   return (
     <div class="stack-col">
       <div class="pagehead">
-        <SaveBadge state={save} onLogs={() => c.setTab("logs")} />
+        <SaveBadge state={save} onLogs={() => c.setTab("health")} />
       </div>
       <div class="grid">
         <Card title="Gap follow" icon="route" tools={reset("gap_follow")}>

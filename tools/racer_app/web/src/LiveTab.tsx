@@ -2,7 +2,7 @@
 // events. Values that stop arriving are kept, greyed out, with their age, never silently blanked.
 
 import { useEffect, useRef } from "preact/hooks";
-import { useApp } from "./ctx";
+import { useApp, useNow } from "./ctx";
 import { CAMERA_CSI, CAMERA_USB, type Live } from "./live";
 import {
   batteryReading,
@@ -21,8 +21,10 @@ function Age<T>({ f }: { f: Freshness<T> }) {
   return f.stale && f.value !== null ? <span class="age">{ageLabel(f.ageS)}</span> : null;
 }
 
-export function LiveTab({ live, vehicle }: { live: Live; vehicle: VehicleInfo | null }) {
+export function LiveTab({ vehicle }: { vehicle: VehicleInfo | null }) {
   const c = useApp();
+  useNow(200);
+  const live = c.live;
   return (
     <div class="stack-col">
       {c.status && !c.status.stack.running && (
@@ -43,7 +45,7 @@ export function LiveTab({ live, vehicle }: { live: Live; vehicle: VehicleInfo | 
 /** The ML driver's status strip, from /pnp/monitor (PLAN_PNP P2). Kept, greyed, when it stops. */
 function MonitorStrip({ live }: { live: Live }) {
   const c = useApp();
-  const m = freshness(live.monitor, c.now);
+  const m = freshness(live.monitor, Date.now());
   return (
     <section class={`strip ${m.stale ? "stale" : ""}`} aria-label="ML driver status">
       <div class="strip-head">
@@ -68,7 +70,7 @@ function MonitorStrip({ live }: { live: Live }) {
 
 function Gauges({ live, vehicle }: { live: Live; vehicle: VehicleInfo | null }) {
   const c = useApp();
-  const now = c.now;
+  const now = Date.now();
   const speed = freshness(live.speed, now);
   const steer = freshness(live.steering, now);
   const volts = freshness(live.voltage, now);
@@ -155,9 +157,8 @@ function SteerBar({ angle, max, stale }: { angle: number | null; max: number | n
 // -- canvases --------------------------------------------------------------------------------
 
 function LidarView({ live, vehicle }: { live: Live; vehicle: VehicleInfo | null }) {
-  const c = useApp();
   const ref = useRef<HTMLCanvasElement>(null);
-  const scan = freshness(live.scan, c.now);
+  const scan = freshness(live.scan, Date.now());
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
@@ -220,10 +221,9 @@ function LidarView({ live, vehicle }: { live: Live; vehicle: VehicleInfo | null 
 }
 
 function MapView({ live }: { live: Live }) {
-  const c = useApp();
   const ref = useRef<HTMLCanvasElement>(null);
   const grid = live.map;
-  const pose = freshness(live.pose, c.now);
+  const pose = freshness(live.pose, Date.now());
   const poseValue = pose.value;
   useEffect(() => {
     const canvas = ref.current;

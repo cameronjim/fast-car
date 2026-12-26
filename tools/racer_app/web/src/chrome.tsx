@@ -2,16 +2,17 @@
 // the red STOP), the sidebar, the reconnecting banner and the operations tray. STOP is on screen
 // on every tab, and on the login screen too (it needs no token on purpose).
 
-import { useRunner, useApp, useStore, TABS, type TabId } from "./ctx";
+import { useNow, useRunner, useApp, useStore, TABS, type TabId } from "./ctx";
 import { lastSeenText } from "./feedback";
 import { opSteps } from "./ops";
 import { badgeCount, liveProblems } from "./problems";
 import { ErrorBadge, Icon, OpRow, Pill, Skeleton, Spinner } from "./ui";
 import { batteryPill, connectionState, freshness, recordingPill, type PillView } from "./view";
-import type { Live } from "./live";
 
-export function TopBar({ live, onTab, tab }: { live: Live; onTab: (t: TabId) => void; tab: TabId }) {
+export function TopBar() {
   const c = useApp();
+  const now = useNow(1000);
+  const onTab = c.setTab;
   useStore((cb) => c.problems.subscribe(cb));
   const conn = connectionState(c.agentUp, c.link.connected, c.status?.stack.running ?? false);
   const connPill: PillView =
@@ -21,8 +22,8 @@ export function TopBar({ live, onTab, tab }: { live: Live; onTab: (t: TabId) => 
         ? { level: "amber", text: "Reconnecting" }
         : { level: "amber", text: "No live data", title: "The agent answers, the ROS link does not" };
   const loading = !c.status;
-  const volts = freshness(live.voltage, c.now);
-  const count = badgeCount(liveProblems(c.status, c.now), tab === "logs" ? [] : c.problems.unseen());
+  const volts = freshness(c.live.voltage, now);
+  const count = badgeCount(liveProblems(c.status, now), c.tab === "system" && c.section === "health" ? [] : c.problems.unseen());
   return (
     <header class="topbar">
       <div class="brand">
@@ -39,7 +40,7 @@ export function TopBar({ live, onTab, tab }: { live: Live; onTab: (t: TabId) => 
             <Pill class="hide-sm" view={batteryPill(volts, c.status?.thresholds.battery_cells ?? 3)} onClick={() => onTab("live")} />
           </>
         )}
-        {count > 0 && <ErrorBadge count={count} title={`${count} problem${count > 1 ? "s" : ""}`} onClick={() => onTab("logs")} />}
+        {count > 0 && <ErrorBadge count={count} title={`${count} problem${count > 1 ? "s" : ""}`} onClick={() => onTab("health")} />}
       </div>
       <StopButton onStop={c.stopAll} />
     </header>
@@ -66,20 +67,22 @@ export function Sidebar({ tab, onTab }: { tab: TabId; onTab: (t: TabId) => void 
 /** Non-blocking: the page stays usable (and dimmed) while the agent or the ROS link is away. */
 export function ReconnectBanner() {
   const c = useApp();
+  const now = useNow(1000);
   if (c.agentUp && (c.link.connected || !c.status?.stack.running)) return null;
   const agentDown = !c.agentUp;
   return (
     <div class="recon" role="status" aria-live="polite">
       <Spinner />
       <span>{agentDown ? "Reconnecting" : "Live data down"}</span>
-      <span class="muted">{agentDown ? lastSeenText(c.agentLastSeen, c.now) : lastSeenText(c.linkLastSeen, c.now)}</span>
+      <span class="muted">{agentDown ? lastSeenText(c.agentLastSeen, now) : lastSeenText(c.linkLastSeen, now)}</span>
     </div>
   );
 }
 
 /** In-flight operations. Off the Logs tab a failure is a red badge; Logs shows the reason. */
-export function OpsTray({ tab }: { tab: TabId }) {
+export function OpsTray() {
   const c = useApp();
+  const now = useNow(1000);
   useStore((cb) => c.ops.subscribe(cb));
   const list = c.ops.all();
   if (list.length === 0) return null;
@@ -91,9 +94,9 @@ export function OpsTray({ tab }: { tab: TabId }) {
           key={op.id}
           op={op}
           steps={opSteps(op, snap)}
-          now={c.now}
+          now={now}
           onDismiss={() => c.ops.dismiss(op.id)}
-          onLogs={tab === "logs" ? undefined : () => c.setTab("logs")}
+          onLogs={c.tab === "system" ? undefined : () => c.setTab("health")}
         />
       ))}
     </div>

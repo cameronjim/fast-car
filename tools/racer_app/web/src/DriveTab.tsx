@@ -39,7 +39,7 @@ export function DriveTab() {
   const d = driveState(status, c.ops);
   const stack = stackState(status, c.ops);
   const cams = serviceState(status.cameras.running, c.ops, ["cameras-start"], ["cameras-stop"]);
-  const toLogs = () => c.setTab("logs");
+  const toLogs = () => c.setTab("health");
 
   const startCar = () => {
     const p = c.runOp({ kind: "stack-start", title: "Starting the car" }, () => api.startStack(stackBody(prefs)));
@@ -274,7 +274,7 @@ function Tile(p: { mode: string; label: string; icon: IconName; summary: string;
         <span class="tile-name">{p.label}</span>
         <span class="tile-sub">{sub}</span>
       </button>
-      {runner.state.phase === "error" && <ErrorBadge title={runner.state.error} onClick={() => c.setTab("logs")} />}
+      {runner.state.phase === "error" && <ErrorBadge title={runner.state.error} onClick={() => c.setTab("health")} />}
     </div>
   );
 }

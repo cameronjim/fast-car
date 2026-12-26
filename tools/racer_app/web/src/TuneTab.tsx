@@ -132,17 +132,21 @@ export function TuneTab() {
   const [retry, setRetry] = useState(0);
   const [mode, setModeState] = useState<Mode>(savedMode);
   const dirty = useRef(false);
-  /** The valid edit still waiting out the delay, sent at once if the tab closes first. */
-  const waiting = useRef<Prefs | null>(null);
+  /** The last draft handed to savePrefs. An edit that is not this one is still unsaved. */
+  const sent = useRef<Prefs | null>(null);
   const latest = useRef(draft);
   latest.current = draft;
-  const savePrefs = useRef(c.savePrefs);
-  savePrefs.current = c.savePrefs;
+  const ctx = useRef(c);
+  ctx.current = c;
 
+  // Leaving the tab inside the save delay sends a valid edit at once. It works from the edit itself
+  // (`latest`), because the effects of a very recent edit may not have run yet.
   useEffect(
     () => () => {
-      // A failed save is recorded by savePrefs itself.
-      if (waiting.current) savePrefs.current(waiting.current).catch(() => undefined);
+      const { prefs, options, savePrefs } = ctx.current;
+      const last = latest.current;
+      if (!dirty.current || last === sent.current || samePrefs(last, prefs) || prefsProblems(last, options).length) return;
+      savePrefs(last).catch(() => undefined); // savePrefs records a failure itself
     },
     [],
   );
@@ -153,7 +157,6 @@ export function TuneTab() {
   }, [c.prefs]);
 
   useEffect(() => {
-    waiting.current = null;
     if (!dirty.current || samePrefs(draft, c.prefs)) {
       if (dirty.current) dirty.current = false;
       setSave({ kind: "saved" });
@@ -164,9 +167,8 @@ export function TuneTab() {
       return;
     }
     setSave({ kind: "saving" });
-    waiting.current = draft;
     const timer = setTimeout(() => {
-      waiting.current = null;
+      sent.current = draft;
       c.savePrefs(draft).then(
         () => {
           if (latest.current !== draft) return; // a newer edit is on its way
@@ -191,6 +193,7 @@ export function TuneTab() {
 
   const edit = (next: Prefs) => {
     dirty.current = true;
+    latest.current = next;
     setDraft(next);
   };
   const d = c.prefsDefaults;

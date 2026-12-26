@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Options, Prefs, Status } from "./api";
 import {
+  activePreset,
+  changedCount,
+  PNP_GROUPS,
   CANDIDATE_BUNDLES,
   DEFAULT_PREFS,
   LEAN,
@@ -680,5 +683,23 @@ describe("the learned first-lap terminal value (PLAN_PNP2 P9)", () => {
     const picked = { ...DEFAULT_PREFS.pnp, terminal_value: "terminal-a" };
     expect({ ...picked, ...prototypePatch(camera) }.terminal_value).toBe("terminal-a");
     expect({ ...picked, ...leanPatch(camera) }.terminal_value).toBe("terminal-a");
+  });
+});
+
+describe("the Tune tab's preset mark and changed counts", () => {
+  const with_ = (v: Partial<Prefs["pnp"]>): Prefs["pnp"] => ({ ...DEFAULT_PREFS.pnp, ...v });
+
+  it("names the preset the values match, else none", () => {
+    expect(activePreset(with_(prototypePatch(null)), null)).toBe("prototype");
+    expect(activePreset(with_(leanPatch(null)), null)).toBe("lean");
+    expect(activePreset(with_({ ...leanPatch(null), rt_sched: true }), null)).toBe("");
+    expect(activePreset(DEFAULT_PREFS.pnp, null)).toBe("");
+  });
+
+  it("counts changed settings per group, the length ratios once", () => {
+    const n = with_({ lap_length_ratio_min: 0.75, lap_length_ratio_max: 1.5, rt_sched: true });
+    expect(changedCount(n, DEFAULT_PREFS.pnp, PNP_GROUPS.laps)).toBe(1);
+    expect(changedCount(n, DEFAULT_PREFS.pnp, PNP_GROUPS.compute)).toBe(1);
+    expect(changedCount(n, DEFAULT_PREFS.pnp, PNP_GROUPS.models)).toBe(0);
   });
 });

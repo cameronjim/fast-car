@@ -1,20 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DemoCar } from "./demoAgent";
 import { OpsStore } from "./ops";
-import {
-  ageLabel,
-  batteryPill,
-  connectionState,
-  driveBlocked,
-  driveState,
-  elapsedLabel,
-  freshness,
-  modeMatches,
-  readyPill,
-  recordingPill,
-  runActive,
-  stackState,
-} from "./view";
+import { SETTLE_MS, StartupTracker, ageLabel, batteryPill, cautionText, connectionState, driveBlocked, driveState, elapsedLabel, freshness, keyAction, modeMatches, readiness, readyPill, recordingPill, runActive, stackState } from "./view";
 
 const never = () => new Promise<never>(() => undefined);
 
@@ -146,15 +133,14 @@ describe("why a drive button is disabled", () => {
 });
 
 describe("pills", () => {
-  it("ready and not ready (with the failing count)", () => {
+  it("ready, ready with warnings, and cannot drive", () => {
     expect(readyPill(null).text).toBe("Checking");
-    const car = running();
-    car.cameras = true;
-    expect(readyPill(car.status())).toMatchObject({ level: "green", text: "Ready" });
-    expect(readyPill(running().status())).toMatchObject({ level: "amber", text: "Ready" }); // optional cameras off
+    expect(readyPill(running().status())).toMatchObject({ level: "green", text: "Ready" }); // optional cameras off
+    const low = running();
+    low.lowBattery = true;
+    expect(readyPill(low.status())).toMatchObject({ level: "amber", text: "Ready, 1 warning" });
     const stopped = readyPill(new DemoCar().status());
-    expect(stopped.level).toBe("red");
-    expect(stopped.text).toMatch(/^Not ready \(\d+\)$/);
+    expect(stopped).toMatchObject({ level: "red", text: "Cannot drive" });
     expect(stopped.title).toContain("Stack container");
   });
   it("recording shows the size and the rate", () => {
@@ -166,6 +152,7 @@ describe("pills", () => {
   it("the battery pill greys out when the reading is stale", () => {
     const fresh = batteryPill({ value: 11.8, ageS: 0.2, stale: false }, 3);
     expect(fresh).toMatchObject({ level: "green", text: "11.8 V" });
+    expect(batteryPill({ value: 10.9, ageS: 0, stale: false }, 3).text).toBe("10.9 V Low");
     const stale = batteryPill({ value: 11.8, ageS: 30, stale: true }, 3);
     expect(stale.level).toBe("neutral");
     expect(stale.text).toBe("11.8 V (30 s ago)");
@@ -177,5 +164,77 @@ describe("pills", () => {
     expect(connectionState(true, true, true)).toBe("connected");
     expect(connectionState(true, false, true)).toBe("live-down");
     expect(connectionState(true, false, false)).toBe("connected");
+  });
+});
+
+describe("warn, do not block", () => {
+  const withCheck = (id: string, level: "amber" | "red") => {
+    const s = running().status();
+    s.checks.checks = s.checks.checks.map((c) => (c.id === id ? { ...c, level } : c));
+    return s;
+  };
+  it("only a required, hard, red check blocks", () => {
+    expect(readiness(running().status()).state).toBe("ready");
+    for (const id of ["battery", "lidar", "vesc", "safety"]) {
+      expect(readiness(withCheck(id, "red")).state).toBe("warnings");
+    }
+    expect(readiness(withCheck("disk", "amber")).state).toBe("warnings");
+    for (const id of ["stack", "recorder", "disk"]) expect(readiness(withCheck(id, "red")).state).toBe("blocked");
+  });
+  it("knows the hard checks of an older agent that does not say", () => {
+    const s = withCheck("recorder", "red");
+    s.checks.checks = s.checks.checks.map(({ hard: _, ...c }) => c);
+    expect(readiness(s).blocks.map((c) => c.id)).toEqual(["recorder"]);
+  });
+  it("says a low battery in plain words", () => {
+    const car = running();
+    car.lowBattery = true;
+    expect(cautionText(readiness(car.status()).warnings[0])).toBe("Battery low: 10.9 V, 3.63 V per cell");
+  });
+});
+
+describe("quiet startup", () => {
+  const off = () => new DemoCar().status();
+  const half = () => {
+    const car = running();
+    car.nodesUp = false;
+    return car.status();
+  };
+  it("is quiet while the app's own operation runs", () => {
+    expect(new StartupTracker().quiet(0, true)).toBe(true);
+  });
+  it("is quiet for the first seconds of a stack that came up by itself", () => {
+    const t = new StartupTracker();
+    t.update(off(), 0);
+    t.update(half(), 1000);
+    expect(t.quiet(1000 + SETTLE_MS - 1, false)).toBe(true);
+    expect(t.quiet(1000 + SETTLE_MS, false)).toBe(false);
+  });
+  it("is not quiet for a stack that was already up, unless the car just booted", () => {
+    const t = new StartupTracker();
+    t.update({ ...half(), uptime_s: 5000 }, 0);
+    expect(t.quiet(1, false)).toBe(false);
+    const booted = new StartupTracker();
+    booted.update({ ...half(), uptime_s: 30 }, 0);
+    expect(booted.quiet(1, false)).toBe(true);
+  });
+  it("ends as soon as everything is green", () => {
+    const t = new StartupTracker();
+    t.update(off(), 0);
+    t.update(half(), 1);
+    t.update(running().status(), 2);
+    expect(t.quiet(3, false)).toBe(false);
+  });
+});
+
+describe("keyboard", () => {
+  it("Esc stops, Cmd or Ctrl 1 to 5 change tab", () => {
+    expect(keyAction({ key: "Escape" })).toEqual({ kind: "stop" });
+    expect(keyAction({ key: "1", metaKey: true })).toEqual({ kind: "tab", index: 0 });
+    expect(keyAction({ key: "5", ctrlKey: true })).toEqual({ kind: "tab", index: 4 });
+    expect(keyAction({ key: "6", ctrlKey: true })).toBeNull();
+    expect(keyAction({ key: "1" })).toBeNull();
+    expect(keyAction({ key: "1", metaKey: true, shiftKey: true })).toBeNull();
+    expect(keyAction({ key: "Escape", repeat: true })).toBeNull();
   });
 });

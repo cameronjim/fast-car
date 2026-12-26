@@ -194,6 +194,27 @@ export function leanPatch(options: Options | null): Partial<Prefs["pnp"]> {
   };
 }
 
+/** Which preset the card's values are, or "" when neither matches (shown as Custom). */
+export function activePreset(n: Prefs["pnp"], options: Options | null): "prototype" | "lean" | "" {
+  const is = (want: Partial<Prefs["pnp"]>) => Object.entries(want).every(([k, v]) => n[k as keyof Prefs["pnp"]] === v);
+  if (is(prototypePatch(options))) return "prototype";
+  return is(leanPatch(options)) ? "lean" : "";
+}
+
+/** The Tune tab's folded ML driver groups and the settings in each. */
+export const PNP_GROUPS = {
+  models: ["backend", "dynamics", "perception", "params_file", "terminal_value", "shadow_perception"],
+  compute: ["dynamics_fast_mlp", "dynamics_mlp_float32", "rt_sched"],
+  behaviour: ["driving_reference", "dynamics_adaptation", "recovery_off"],
+  laps: ["lap_source", "lap_length_ratio_min", "lap_length_ratio_max", "lap_counter", "lap_rate_hz", "require_lap_counter"],
+} as const satisfies Record<string, readonly (keyof Prefs["pnp"])[]>;
+
+/** How many of these settings differ from the default (the length ratio pair counts once). */
+export function changedCount(n: Prefs["pnp"], d: Prefs["pnp"], keys: readonly (keyof Prefs["pnp"])[]): number {
+  const changed = keys.filter((k) => n[k] !== d[k]);
+  return changed.length - (changed.includes("lap_length_ratio_min") && changed.includes("lap_length_ratio_max") ? 1 : 0);
+}
+
 /** The band owner decision 21 used on the car (2026-11-22): at least 0.75 and at most 1.5 times the reference. */
 export const RATIO_BAND = { min: 0.75, max: 1.5 } as const;
 

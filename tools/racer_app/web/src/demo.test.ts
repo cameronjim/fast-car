@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Api, ApiError, type TokenStore } from "./api";
+import { Api, type TokenStore } from "./api";
 import { DemoCar, DEMO_PRESETS, parsePreset } from "./demoAgent";
 import { DemoRos } from "./demoRos";
 import { isDemo } from "./demo";
@@ -71,7 +71,7 @@ describe("demo fake agent", () => {
     expect(car.bags.some((b) => b.active)).toBe(false);
   });
 
-  it("refuses a drive without the stack, and never lets an override past the recorder", async () => {
+  it("refuses a drive without the stack or the recorder, override or not", async () => {
     const { car, api } = rig();
     await expect(api.startDrive({ mode: "gap_follow" })).rejects.toMatchObject({ status: 409 });
     car.preset("running");
@@ -159,17 +159,15 @@ describe("demo fake agent", () => {
     expect((await api.status()).drive.mode).toBe("pnp");
   });
 
-  it("the override flow: refused as overridable, accepted with a reason, logged", async () => {
+  it("a low battery starts the drive with warnings in the reply and never refuses", async () => {
     const { car, api } = rig();
     car.preset("running");
     car.lowBattery = true;
-    const refused = await api.startDrive({ mode: "wall_follow" }).catch((e: ApiError) => e);
-    expect(refused).toBeInstanceOf(ApiError);
-    expect((refused as ApiError).body?.overridable).toBe(true);
-    await expect(api.startDrive({ mode: "wall_follow", override: true, override_reason: "" })).rejects.toMatchObject({ status: 400 });
-    await api.startDrive({ mode: "wall_follow", override: true, override_reason: "bench test" });
+    const reply = await api.startDrive({ mode: "wall_follow" });
+    expect(reply.ok).toBe(true);
+    expect(reply.warnings).toEqual([expect.objectContaining({ id: "battery", level: "amber" })]);
     expect((await api.status()).drive.mode).toBe("wall_follow");
-    expect(car.log[0]).toMatchObject({ action: "drive/start", override: true, override_reason: "bench test" });
+    expect(car.log[0].warnings?.[0]).toContain("Battery");
   });
 
   it("STOP ALL needs no token and stops the drive", async () => {

@@ -273,6 +273,19 @@ def test_ml_policy_check_runs_the_nodes_own_deploy_checks_in_the_container(car):
     assert "training/envelope/src" in env
 
 
+def test_the_status_poll_does_not_run_the_policy_check_every_time(car):
+    make_policy_dir(car)
+    car.runner.responders.insert(0, lambda argv: (0, "OK\n") if "--rm" in argv else None)
+    for _ in range(3):
+        assert car.controller.status()["policy"]["valid"] == ["p1"]
+    car.controller.options()
+    assert len(car.runner.calls_matching("docker", "run", "--rm")) == 1
+    # A start never trusts the cached answer.
+    with pytest.raises(ActionError, match="ML policy is disabled"):
+        car.controller.start_drive("ml_policy", raceline="track:gym_oval")
+    assert len(car.runner.calls_matching("docker", "run", "--rm")) == 2
+
+
 def wire_ml_policy(car, names=("p1",)):
     for name in names:
         make_policy_dir(car, name)

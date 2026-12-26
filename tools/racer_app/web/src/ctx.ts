@@ -3,7 +3,7 @@ import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ActionReply, Api, BagInfo, BagsReply, LogEntry, Options, Prefs, Status } from "./api";
 import { ActionRunner, type RunnerOptions } from "./feedback";
 import type { ToastStore } from "./feedback";
-import type { BeginSpec, OpsStore } from "./ops";
+import type { BeginSpec, DurationHistory, OpsStore } from "./ops";
 import type { ProblemStore } from "./problems";
 import type { Live } from "./live";
 import type { LinkStatus } from "./ros";
@@ -54,15 +54,23 @@ export interface Ctx {
   /** The latest live values. Mutable: a component that shows them re-reads them with useNow(). */
   live: Live;
   refresh: () => void;
-  /** Run a request, toast its outcome, refresh, and rethrow so the button shows the error. */
+  /** Run a request, refresh, record a failure, and rethrow so the button shows the error. */
   act: (fn: () => Promise<ActionReply>, title?: string) => Promise<ActionReply>;
-  /** Like act, but also shows the target state at once with a timeline (see ops.ts). */
+  /**
+   * Like act, but also shows the target state at once with a timeline (see ops.ts). Resolves when
+   * the car reports the target state, rejects with the reason when it does not.
+   */
   runOp: (spec: BeginSpec, fn: () => Promise<ActionReply>) => Promise<ActionReply>;
   stopAll: () => Promise<ActionReply>;
   tab: TabId;
   section: SystemSection;
   setTab: (t: NavTarget) => void;
   carName: string;
+  /** The stack is starting or stopping: red checks are not problems yet. */
+  quiet: boolean;
+  /** When this app first saw the current drive, or null. */
+  driveSince: number | null;
+  durations: DurationHistory;
   /** Where the token is kept, and a warning when it is not the keychain (desktop only). */
   tokenWhere: string;
   tokenNote: string | null;

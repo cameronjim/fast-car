@@ -43,6 +43,23 @@ export function fmtRunDate(mtimeS: number, locale?: string): string {
   return `${day}, ${time}`;
 }
 
+export interface DayGroup<T> {
+  day: string;
+  runs: T[];
+}
+
+/** Runs grouped by local day, newest day and newest run first. */
+export function groupByDay<T extends { mtime: number }>(runs: T[], locale?: string): DayGroup<T>[] {
+  const out: DayGroup<T>[] = [];
+  for (const r of [...runs].sort((a, b) => b.mtime - a.mtime)) {
+    const day = new Date(r.mtime * 1000).toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const last = out[out.length - 1];
+    if (last?.day === day) last.runs.push(r);
+    else out.push({ day, runs: [r] });
+  }
+  return out;
+}
+
 const SAFE = /^[A-Za-z0-9_.:+@/-]+$/;
 
 /**

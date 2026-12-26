@@ -13,8 +13,8 @@ import {
   type Status,
   type TokenStore,
 } from "./api";
-import { OpsTray, ReconnectBanner, Sidebar, StopBar, TopBar } from "./chrome";
-import { AppCtx, TABS, useStore, type Ctx, type NavTarget, type SystemSection, type TabId } from "./ctx";
+import { Keys, Sidebar, StatusChip, StopBar, TopBar } from "./chrome";
+import { AppCtx, TABS, useRunner, useStore, type Ctx, type NavTarget, type SystemSection, type TabId } from "./ctx";
 import { carHost } from "./data";
 import { DataTab } from "./DataTab";
 import { DriveTab } from "./DriveTab";
@@ -22,10 +22,10 @@ import { ConnectionTracker, errorText, ToastStore } from "./feedback";
 import { emptyLive, startLive } from "./live";
 import { LiveTab } from "./LiveTab";
 import type { VehicleInfo } from "./model";
-import { doneText, opTitle, OpsStore } from "./ops";
+import { doneText, loadDurations, opTitle, OpsStore, recordDuration, saveDurations } from "./ops";
 import { DEFAULT_PREFS } from "./prefs";
 import { ProblemStore } from "./problems";
-import { runActive } from "./view";
+import { runActive, StartupTracker } from "./view";
 import { describeTokenStorage, type Target, type TokenStorageInfo } from "./platform";
 import { RosLink, type LinkStatus, type RosSource } from "./ros";
 import { SystemTab } from "./SystemTab";
@@ -81,6 +81,10 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   const agentConn = useRef(new ConnectionTracker(2)).current;
   const linkConn = useRef(new ConnectionTracker(1)).current;
   const seq = useRef(0);
+  const startup = useRef(new StartupTracker()).current;
+  const statusAsked = useRef(0);
+  const driveSince = useRef<number | null>(null);
+  const [durations, setDurations] = useState(loadDurations);
   const [needLogin, setNeedLogin] = useState(!api.hasToken());
   const [rejected, setRejected] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -101,6 +105,8 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   const [section, setSection] = useState<SystemSection>("health");
   const latest = useRef({ status, link, bags });
   latest.current = { status, link, bags };
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
 
   const setTab = (t: NavTarget) => {
     // leaving Health: what was listed there has been seen, so the badge clears
@@ -121,7 +127,8 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
 
   const tickOps = (over: Partial<{ status: Status | null; link: LinkStatus; bags: BagInfo[] }> = {}) => {
     const cur = { ...latest.current, ...over };
-    ops.tick({ status: cur.status, linkConnected: cur.link.connected, bags: cur.bags, seq: seq.current });
+    const snap = { status: cur.status, linkConnected: cur.link.connected, bags: cur.bags };
+    ops.tick({ ...snap, seq: seq.current, polledAt: statusAsked.current });
   };
 
   const refreshSlow = async () => {
@@ -138,10 +145,17 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
   };
 
   const refreshStatus = async () => {
+    const asked = Date.now();
     try {
       const s = await api.status();
+      // replies can cross: an older answer must not replace a newer one
+      if (asked < statusAsked.current) return;
+      statusAsked.current = asked;
       seq.current += 1;
       const now = Date.now();
+      startup.update(s, now);
+      const driving = !!s.drive.mode || (s.drive.external?.length ?? 0) > 0;
+      driveSince.current = driving ? (driveSince.current ?? ops.activeOf("drive-start")?.startedAt ?? now) : null;
       const back = agentConn.ok(now);
       latest.current = { ...latest.current, status: s };
       setStatus(s);
@@ -154,9 +168,8 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
       tickOps({ status: s });
     } catch (e) {
       if (e instanceof ApiError && (e.status === 0 || e.status >= 500)) {
-        const lost = agentConn.fail();
+        agentConn.fail(); // the fixed "Reconnecting" chip says it, on every tab
         setAgentUp(agentConn.state.up);
-        if (lost) toasts.push("Lost contact with the car. Retrying.", "error");
       }
     }
   };
@@ -224,7 +237,6 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
       const change = linkConn.set(s.connected, now);
       setLink(s);
       if (s.connected || change === "lost") setLinkLastSeen(now);
-      if (change === "lost" && latest.current.status?.stack.running) toasts.push("Live data link lost", "error");
       latest.current = { ...latest.current, link: s };
       tickOps({ link: s });
     });
@@ -237,32 +249,38 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
     };
   }, [target.rosUrl, rosFactory]);
 
-  // Say how each operation ended (the timeline shows the progress, the toast the outcome).
+  // Each operation's end: remember how long it took, record a timeout, and toast only what the
+  // owner cannot see (it finished on another tab). STOP has its own button on every tab.
   const announced = useRef(new Set<number>());
   useStore((cb) => ops.subscribe(cb));
   useEffect(() => {
     for (const op of ops.all()) {
-      if (announced.current.has(op.id)) continue;
-      if (op.phase === "confirmed") toasts.push(doneText(op.kind), "ok");
-      else if (op.phase === "timeout") {
-        toasts.push(`${op.title} timed out`, "error");
-        problems.add(`${op.title} timed out`, op.error ?? "");
-      } else continue;
+      if (op.phase === "requesting" || op.phase === "waiting" || announced.current.has(op.id)) continue;
       announced.current.add(op.id);
+      if (op.kind === "stop-all") continue;
+      const elsewhere = op.tab !== undefined && op.tab !== tabRef.current;
+      if (op.phase === "confirmed") {
+        if (op.kind === "stack-start" || op.kind === "stack-restart") startup.settle();
+        const next = recordDuration(durations, op.kind, (op.finishedAt ?? Date.now()) - op.startedAt);
+        saveDurations(next);
+        setDurations(next);
+        if (elsewhere) toasts.push(doneText(op.kind, op.warned), "ok");
+      } else {
+        if (op.phase === "timeout") problems.add(`${op.title} timed out`, op.error ?? "");
+        if (elsewhere) toasts.push(`${op.title} failed: ${op.error ?? ""}`, "error");
+      }
     }
   });
 
-  // The toast stays short; the agent's full reason goes to the Logs tab's problem list.
+  // No toast here: the control that was pressed shows the outcome. A failure is also kept in
+  // System's problem list.
   const act: Ctx["act"] = async (fn, title) => {
     try {
       const r = await fn();
-      toasts.push(r.message ?? "Done", "ok");
       refreshAll();
       return r;
     } catch (e) {
-      const what = title ?? "Request";
-      problems.add(what, errorText(e));
-      toasts.push(`${what} failed. See Logs.`, "error");
+      problems.add(title ?? "Request", errorText(e));
       refreshAll();
       throw e;
     }
@@ -270,18 +288,28 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
 
   const runOp: Ctx["runOp"] = (spec, fn) => {
     const box: { p: Promise<ActionReply> | null } = { p: null };
-    const op = ops.begin(spec, () => (box.p = act(fn, spec.title ?? opTitle(spec.kind))));
-    const p = box.p;
-    if (!op || !p) return Promise.reject(new ApiError(`${spec.title ?? spec.kind} is already in progress`, 409, null));
+    if (spec.kind === "drive-start") {
+      for (const o of ops.all()) if (o.kind === "stop-all") ops.dismiss(o.id);
+    }
+    const op = ops.begin({ tab: tabRef.current, ...spec }, () => (box.p = act(fn, spec.title ?? opTitle(spec.kind))));
+    const reply = box.p;
+    if (!op || !reply) return Promise.reject(new ApiError(`${spec.title ?? spec.kind} is already in progress`, 409, null));
+    reply.catch(() => undefined);
     tickOps();
-    return p;
+    return ops.whenDone(op.id).then((done) => {
+      if (!done) return reply;
+      if (done.phase === "confirmed") return { ok: true };
+      throw new ApiError(done.error ?? `${done.title} failed`, 408, null);
+    });
   };
 
   const stopAll: Ctx["stopAll"] = () => {
-    // STOP is never blocked by an operation in flight: it is always sent, and the timeline
-    // (when none is running yet) shows it until the status says nothing is driving.
+    // STOP is never blocked by anything in flight: it is always sent. A drive still starting is
+    // no longer waited for; the agent stops it.
+    const starting = ops.activeOf("drive-start");
+    if (starting) ops.dismiss(starting.id);
     const p = act(() => api.stopAll(), "Stop");
-    ops.begin({ kind: "stop-all" }, () => p);
+    ops.begin({ kind: "stop-all", startInFlight: !!starting }, () => p);
     tickOps();
     return p;
   };
@@ -330,24 +358,30 @@ export function App({ target, tokens, fetchImpl, tokenStorage, rosFactory, carNa
     section,
     setTab,
     carName: carName ?? "Racer",
+    quiet: startup.quiet(Date.now(), !!ops.activeOf("stack-start", "stack-restart", "stack-stop")),
+    driveSince: driveSince.current,
+    durations,
     tokenWhere: tokenWhere(tokenStorage),
     tokenNote: describeTokenStorage(tokenStorage ?? null),
   };
 
   return (
     <AppCtx.Provider value={ctx}>
+      <Keys
+        onStop={() => void stopAll().catch(() => undefined)}
+        onTab={(i) => setTab(TABS[i].id)}
+      />
       <div class="app shell">
         <TopBar />
         <Sidebar tab={tab} onTab={setTab} />
         <main class={`page ${agentUp ? "" : "offline"}`} aria-label={tab}>
-          <ReconnectBanner />
-          <OpsTray />
           {tab === "drive" && <DriveTab />}
           {tab === "tune" && <TuneTab />}
           {tab === "live" && <LiveTab vehicle={vehicle} />}
           {tab === "data" && <DataTab />}
           {tab === "system" && <SystemTab />}
         </main>
+        <StatusChip />
         <Toasts store={toasts} />
       </div>
     </AppCtx.Provider>
@@ -368,6 +402,10 @@ function Login({
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const stop = useRunner({ reentrant: true, successMs: 4000 });
+  const press = () => void stop.run(() => api.stopAll());
+  const phase =
+    stop.state.phase === "pending" ? "sending" : stop.state.phase === "success" ? "sent" : stop.state.phase === "error" ? "unconfirmed" : "idle";
   const submit = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
@@ -407,7 +445,8 @@ function Login({
         <p class="sub">Shown once when the app was installed on the car.</p>
         {note && <p class="sub">{note}</p>}
       </div>
-      <StopBar onStop={() => api.stopAll()} />
+      <Keys onStop={press} />
+      <StopBar phase={phase} onStop={press} />
     </div>
   );
 }

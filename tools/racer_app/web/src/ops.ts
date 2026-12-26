@@ -6,6 +6,7 @@
 // Pure and framework-free (the store takes a clock), so ops.test.ts covers the whole machine.
 
 import type { BagInfo, Status } from "./api";
+import { readiness, SETTLE_MS } from "./view";
 
 export type OpKind =
   | "stack-start"
@@ -28,6 +29,8 @@ export interface Snapshot {
   bags: BagInfo[];
   /** Counts completed status polls; lets a restart insist on a poll made after its reply. */
   seq?: number;
+  /** When the request that produced `status` was sent. */
+  polledAt?: number;
 }
 
 export interface Op {
@@ -48,6 +51,20 @@ export interface Op {
   ackSeq?: number;
   error?: string;
   finishedAt?: number;
+  /** When the request returned or failed. */
+  repliedAt?: number;
+  /** Stack start: when the stack, the recorder and the safety node were first all up. */
+  nodesUpAt?: number;
+  /** Stack start: the sensors have had their time since `nodesUpAt`. */
+  settled?: boolean;
+  /** Confirmed with checks that are not green. */
+  warned?: boolean;
+  /** STOP: a drive start was still in flight, so an early "nothing driving" proves nothing. */
+  startInFlight?: boolean;
+  /** STOP: when the first status saying nothing is driving was asked for. */
+  noneAt?: number;
+  /** The tab the operation was started from. */
+  tab?: string;
 }
 
 export type StepState = "done" | "active" | "todo" | "failed";
@@ -59,21 +76,21 @@ export interface Step {
 
 export const TIMEOUT_MS: Record<OpKind, number> = {
   "stack-start": 120_000,
-  // The agent waits up to 600 s for the recorder to close the bag, then 20 s more.
-  "stack-stop": 660_000,
-  "stack-restart": 780_000,
-  "cameras-start": 45_000,
-  "cameras-stop": 150_000,
+  // The agent waits up to 600 s for the recorder to close the bag, then up to 600 s more.
+  "stack-stop": 1_300_000,
+  "stack-restart": 1_500_000,
+  "cameras-start": 60_000,
+  "cameras-stop": 220_000,
   "perception-start": 60_000,
-  "perception-stop": 150_000,
-  "drive-start": 30_000,
+  "perception-stop": 220_000,
+  "drive-start": 45_000,
   "stop-all": 20_000,
 };
 
 const TITLES: Record<OpKind, string> = {
-  "stack-start": "Starting the stack",
-  "stack-stop": "Stopping the stack",
-  "stack-restart": "Restarting the stack",
+  "stack-start": "Starting the car",
+  "stack-stop": "Stopping the car",
+  "stack-restart": "Restarting the car",
   "cameras-start": "Starting cameras",
   "cameras-stop": "Stopping cameras",
   "perception-start": "Starting perception",
@@ -83,9 +100,9 @@ const TITLES: Record<OpKind, string> = {
 };
 
 const DONE: Record<OpKind, string> = {
-  "stack-start": "Stack is up and ready",
-  "stack-stop": "Stack stopped, bag closed",
-  "stack-restart": "Stack restarted and ready",
+  "stack-start": "Car ready",
+  "stack-stop": "Car stopped, bag closed",
+  "stack-restart": "Car ready",
   "cameras-start": "Cameras are on",
   "cameras-stop": "Cameras are off",
   "perception-start": "Perception is on",
@@ -100,8 +117,9 @@ export function opTitle(kind: OpKind): string {
 }
 
 /** The toast for a confirmed operation: the car itself reported the target state. */
-export function doneText(kind: OpKind): string {
-  return DONE[kind];
+export function doneText(kind: OpKind, warned = false): string {
+  const start = kind === "stack-start" || kind === "stack-restart";
+  return start && warned ? `${DONE[kind]}, with warnings` : DONE[kind];
 }
 
 // -- what the snapshot says -----------------------------------------------------------------
@@ -110,8 +128,23 @@ function safetyGreen(s: Status): boolean {
   return s.checks.checks.find((c) => c.id === "safety")?.level === "green";
 }
 
-function failingRequired(s: Status): string[] {
-  return s.checks.checks.filter((c) => c.required && c.level === "red").map((c) => c.label);
+function nothingDriving(s: Status | null): boolean {
+  return !!s && !s.drive.mode && !(s.drive.external?.length ?? 0);
+}
+
+function nodesUp(n: Snapshot): boolean {
+  return !!n.status?.stack.running && !!n.status.stack.recorder && safetyGreen(n.status);
+}
+
+/**
+ * The car can drive and the sensors have had their say: nothing hard is red, and the LiDAR and
+ * VESC are not red (or had SETTLE_MS since the nodes came up). Battery and amber checks never
+ * hold this back.
+ */
+function carReady(n: Snapshot, op: Op): boolean {
+  if (!n.status || !nodesUp(n) || readiness(n.status).state === "blocked") return false;
+  const silent = n.status.checks.checks.some((c) => (c.id === "lidar" || c.id === "vesc") && c.level === "red");
+  return !silent || !!op.settled;
 }
 
 function driveMatches(s: Status, mode: string | undefined): boolean {
@@ -137,13 +170,9 @@ function startSteps(): StepDef[] {
       label: "Container up",
       done: (n, op) => !!n.status?.stack.running && (op.kind !== "stack-restart" || restartSettled(n, op)),
     },
-    {
-      id: "nodes",
-      label: "Nodes up",
-      done: (n) => !!n.status && safetyGreen(n.status) && (n.status.ros_connected || n.linkConnected),
-    },
+    { id: "nodes", label: "Nodes up", done: (n) => !!n.status && safetyGreen(n.status) },
     { id: "recorder", label: "Recorder up", done: (n) => !!n.status?.stack.recorder },
-    { id: "ready", label: "Ready", done: (n) => !!n.status?.checks.ready },
+    { id: "ready", label: "Sensors ready", done: carReady },
   ];
 }
 
@@ -179,7 +208,15 @@ const DEFS: Record<OpKind, StepDef[]> = {
     {
       id: "stopped",
       label: "Stopped",
-      done: (n) => !!n.status && !n.status.drive.mode && !(n.status.drive.external?.length ?? 0),
+      // Only a status asked for after the press can say the car stopped: one asked for after the
+      // reply, or two in a row when the reply is slow or lost (the agent waits for the launch to
+      // exit before it answers, so a good stop can be visible in the status first).
+      done: (n, op) => {
+        const asked = n.polledAt ?? -Infinity;
+        if (!nothingDriving(n.status) || asked < op.startedAt) return false;
+        if (op.repliedAt !== undefined && asked >= op.repliedAt) return true;
+        return !op.startInFlight && op.noneAt !== undefined && asked > op.noneAt;
+      },
     },
   ],
 };
@@ -211,8 +248,8 @@ function unmetReason(op: Op, snap: Snapshot): string {
   if (!snap.status) return `No status from the car after ${when}.`;
   let tail = "";
   if (unmet?.id === "ready") {
-    const bad = failingRequired(snap.status);
-    if (bad.length) tail = ` Not ready: ${bad.join(", ")}.`;
+    const bad = readiness(snap.status).blocks.map((c) => c.label);
+    if (bad.length) tail = ` Blocked: ${bad.join(", ")}.`;
   }
   return `Not done after ${when}: waiting for "${(unmet?.label ?? "target").toLowerCase()}".${tail}`;
 }
@@ -223,6 +260,8 @@ export interface BeginSpec {
   kind: OpKind;
   title?: string;
   target?: string;
+  tab?: string;
+  startInFlight?: boolean;
 }
 
 export class OpsStore {
@@ -259,12 +298,29 @@ export class OpsStore {
     return this.active().find((o) => kinds.includes(o.kind));
   }
 
+  /** Resolves when the operation is no longer in flight; null if it was dismissed meanwhile. */
+  whenDone(id: number): Promise<Op | null> {
+    return new Promise((resolve) => {
+      let off: (() => void) | undefined;
+      const check = () => {
+        const op = this.list.find((o) => o.id === id) ?? null;
+        if (op && (op.phase === "requesting" || op.phase === "waiting")) return false;
+        off?.();
+        resolve(op);
+        return true;
+      };
+      if (!check()) off = this.subscribe(check);
+    });
+  }
+
   /**
    * Show the target state now and send the request. Returns null (and sends nothing) when the
-   * same kind is already in flight, so a double click can never double-send.
+   * same kind is already in flight, so a double click can never double-send. STOP ALL is the
+   * exception: every press replaces the one before it.
    */
   begin(spec: BeginSpec, request: () => Promise<unknown>): Op | null {
-    if (this.activeOf(spec.kind)) return null;
+    if (spec.kind === "stop-all") this.list = this.list.filter((o) => o.kind !== "stop-all");
+    else if (this.activeOf(spec.kind)) return null;
     const op: Op = {
       id: this.nextId++,
       kind: spec.kind,
@@ -275,6 +331,8 @@ export class OpsStore {
       phase: "requesting",
       acked: false,
       sawDown: false,
+      tab: spec.tab,
+      startInFlight: spec.startInFlight,
     };
     // An older finished op of the same kind is replaced by the new one.
     this.list = [...this.list.filter((o) => o.kind !== spec.kind || o.phase === "requesting" || o.phase === "waiting"), op];
@@ -299,17 +357,18 @@ export class OpsStore {
 
   private ack(id: number): void {
     const seq = this.lastSeq;
+    const repliedAt = this.now();
     this.patch(id, (o) =>
       o.phase === "requesting"
-        ? { ...o, acked: true, ackSeq: seq, phase: "waiting" }
-        : { ...o, acked: true, ackSeq: seq },
+        ? { ...o, acked: true, ackSeq: seq, repliedAt, phase: "waiting" }
+        : { ...o, acked: true, ackSeq: seq, repliedAt },
     );
   }
 
   fail(id: number, message: string): void {
     this.patch(id, (o) =>
       o.phase === "requesting" || o.phase === "waiting"
-        ? { ...o, phase: "failed", error: message, finishedAt: this.now() }
+        ? { ...o, phase: "failed", error: message, finishedAt: this.now(), repliedAt: this.now() }
         : o,
     );
   }
@@ -332,14 +391,29 @@ export class OpsStore {
         if (op.kind === "stack-restart" && !op.sawDown && snap.status && !snap.status.stack.running) {
           op = { ...op, sawDown: true };
         }
+        if (op.kind === "stack-start" || op.kind === "stack-restart") {
+          if (op.nodesUpAt === undefined && nodesUp(snap) && (op.kind === "stack-start" || restartSettled(snap, op))) {
+            op = { ...op, nodesUpAt: now };
+          }
+          if (!op.settled && op.nodesUpAt !== undefined && now - op.nodesUpAt >= SETTLE_MS) op = { ...op, settled: true };
+        }
         if (reached(op, snap)) {
-          op = { ...op, phase: "confirmed", finishedAt: now };
+          const warned = !!snap.status && readiness(snap.status).warnings.length > 0;
+          op = { ...op, phase: "confirmed", finishedAt: now, warned };
         } else if (now - op.startedAt > op.timeoutMs) {
           op = { ...op, phase: "timeout", error: unmetReason(op, snap), finishedAt: now };
         }
+      } else if (op.kind === "stop-all" && op.phase !== "confirmed" && reached(op, snap)) {
+        // a STOP that was not confirmed in time, and the car now says nothing is driving
+        op = { ...op, phase: "confirmed", finishedAt: now, error: undefined };
       } else if (op.phase === "confirmed" && op.finishedAt !== undefined && now - op.finishedAt > this.keepMs) {
         changed = true;
         continue; // drop it; failures stay until dismissed
+      }
+      if (op.kind === "stop-all" && op.phase !== "confirmed") {
+        const none = nothingDriving(snap.status) && (snap.polledAt ?? -Infinity) >= op.startedAt;
+        const noneAt = none ? (op.noneAt ?? snap.polledAt) : undefined;
+        if (noneAt !== op.noneAt) op = { ...op, noneAt };
       }
       if (op !== o) changed = true;
       next.push(op);
@@ -348,5 +422,57 @@ export class OpsStore {
       this.list = next;
       this.emit();
     }
+  }
+}
+
+// -- the STOP button --------------------------------------------------------------------------
+
+export type StopPhase = "idle" | "sending" | "sent" | "stopped" | "unconfirmed";
+/** After this long without the car's confirmation the button says to use the radio kill. */
+export const STOP_UNCONFIRMED_MS = 6_000;
+
+export function stopPhase(op: Op | undefined, now: number): StopPhase {
+  if (!op) return "idle";
+  if (op.phase === "confirmed") return "stopped";
+  if (op.phase === "failed" || op.phase === "timeout") return "unconfirmed";
+  return now - op.startedAt >= STOP_UNCONFIRMED_MS ? "unconfirmed" : "sending";
+}
+
+// -- how long things usually take --------------------------------------------------------------
+
+/** The last few durations in ms per operation kind, kept on this device. */
+export type DurationHistory = Partial<Record<OpKind, number[]>>;
+const KEEP = 5;
+const DURATIONS_KEY = "racer-op-durations";
+
+export function recordDuration(h: DurationHistory, kind: OpKind, ms: number): DurationHistory {
+  return { ...h, [kind]: [...(h[kind] ?? []), Math.round(ms)].slice(-KEEP) };
+}
+
+/** The median of the last durations in whole seconds, or null before the first one. */
+export function usualSeconds(h: DurationHistory, kind: OpKind): number | null {
+  const list = [...(h[kind] ?? [])].sort((a, b) => a - b);
+  if (!list.length) return null;
+  return Math.max(1, Math.round(list[Math.floor(list.length / 2)] / 1000));
+}
+
+export function loadDurations(): DurationHistory {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(DURATIONS_KEY) ?? "{}");
+    const out: DurationHistory = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (Array.isArray(v)) out[k as OpKind] = v.filter((n): n is number => Number.isFinite(n));
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveDurations(h: DurationHistory): void {
+  try {
+    localStorage.setItem(DURATIONS_KEY, JSON.stringify(h));
+  } catch {
+    /* no storage: the usual time is just not shown next launch */
   }
 }

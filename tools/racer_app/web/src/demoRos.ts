@@ -49,6 +49,10 @@ export class DemoRos implements RosSource {
   private lastCam = 0;
   private lastLap = 0;
   private lastMonitor = 0;
+  private laps = 0;
+  private lapStart: number | null = null;
+  private lastLapS: number | null = null;
+  private bestLapS: number | null = null;
 
   constructor(private car: DemoCar) {}
 
@@ -86,9 +90,26 @@ export class DemoRos implements RosSource {
   private setConnected(c: boolean): void {
     if (c === this.connected) return;
     this.connected = c;
-    if (!c) this.mapSent = false;
+    if (!c) {
+      this.mapSent = false;
+      this.laps = 0;
+      this.lapStart = this.lastLapS = this.bestLapS = null;
+    }
     const s = this.status();
     this.statusListeners.forEach((cb) => cb(s));
+  }
+
+  /** Short laps with slightly varying times, so the lap table fills within half a minute. */
+  private countLap(now: number): void {
+    this.lapStart ??= now;
+    const target = 5.6 + [0.5, 0.1, 0.3, -0.2, 0.4, 0][this.laps % 6];
+    const took = (now - this.lapStart) / 1000;
+    if (took < target) return;
+    this.laps += 1;
+    this.lapStart = now;
+    this.lastLapS = Number(took.toFixed(2));
+    this.bestLapS = Math.min(this.bestLapS ?? this.lastLapS, this.lastLapS);
+    this.lastLap = 0; // report it at once
   }
 
   private tick(): void {
@@ -116,15 +137,17 @@ export class DemoRos implements RosSource {
         range_max: 12,
         ranges: scanRanges(t),
       });
+      if (driving) this.countLap(now);
+      else this.lapStart = null;
       if (driving && now - this.lastLap > 1000) {
         this.lastLap = now;
         this.emit(LIVE_TOPICS.lap, {
-          data: JSON.stringify({ state: "running", similarity: 0.91, laps: Math.floor(t / 14), last_lap_s: 13.8, best_lap_s: 13.2 }),
+          data: JSON.stringify({ state: "running", similarity: 0.91, laps: this.laps, last_lap_s: this.lastLapS, best_lap_s: this.bestLapS }),
         });
       }
       if (car.driveMode === "pnp" && now - this.lastMonitor > 200) {
         this.lastMonitor = now;
-        this.emit(LIVE_TOPICS.monitor, { data: JSON.stringify(demoMonitor(t, speed)) });
+        this.emit(LIVE_TOPICS.monitor, { data: JSON.stringify(demoMonitor(t, speed, this.laps)) });
       }
       if (car.flags.localization === "true" || car.flags.mapping === "true" || driving) {
         if (!this.mapSent) {
@@ -156,7 +179,7 @@ export class DemoRos implements RosSource {
 }
 
 /** A /pnp/monitor snapshot (pnp-monitor/1) for the demo's ML driver. */
-function demoMonitor(t: number, speed: number) {
+function demoMonitor(t: number, speed: number, laps: number) {
   const r = (x: number, nd = 2) => Number(x.toFixed(nd));
   return {
     schema: "pnp-monitor/1",
@@ -164,9 +187,9 @@ function demoMonitor(t: number, speed: number) {
     planner: { state: "DRIVING", block_reason: "none", cmd_mps: r(speed + 0.05), speed_mps: r(speed), cap_mps: 1.3, samples: 512, solve_ms: r(9 + Math.sin(t) * 1.5), track_age_s: 0.04, track_conf: 0.92, age_s: 0.01, blocked_ticks_1s: 0, solve_ms_max_1s: 13.1, sample_decreases: 0, restarts: 0 },
     timing: { limiter: "cap", final_sequence: "mean", age_s: 0.01 },
     perception: { backend: "net", state: "ok", latency_ms_p50: 6.2, age_s: 0.4 },
-    laps: { mode: "v0", source: "camera", lap: Math.floor(t / 14) + 1, v_cap_mps: 1.1, missed_gates: 0, resets: 0, age_s: 0.5 },
-    guidance: { lap: Math.floor(t / 14) + 1, v_cap_mps: 1.1, stations: 120, age_s: 0.05 },
-    counter: { state: "running", laps: Math.floor(t / 14), similarity: 0.91, age_s: 0.5 },
+    laps: { mode: "v0", source: "camera", lap: laps + 1, v_cap_mps: 1.1, missed_gates: 0, resets: 0, age_s: 0.5 },
+    guidance: { lap: laps + 1, v_cap_mps: 1.1, stations: 120, age_s: 0.05 },
+    counter: { state: "running", laps, similarity: 0.91, age_s: 0.5 },
     safety: { engages: {}, last: null },
     stale: [],
     malformed: 0,

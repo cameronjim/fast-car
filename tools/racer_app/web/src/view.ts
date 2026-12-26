@@ -1,8 +1,8 @@
 // Pure view helpers: what each card and pill shows, derived from the agent's status, the live
 // ROS values and the in-flight operations. No DOM here, so view.test.ts covers it.
 
-import type { BagInfo, Status } from "./api";
-import { batteryReading, fmtBagSize, fmtGrowth, type Level } from "./model";
+import type { BagInfo, Check, Status } from "./api";
+import { batteryReading, DEFAULT_BATTERY, fmtBagSize, fmtGrowth, type Level } from "./model";
 import type { Op, OpsStore } from "./ops";
 
 // -- stale values -------------------------------------------------------------------------------
@@ -81,8 +81,8 @@ export function modeMatches(running: string | null, card: string): boolean {
 }
 
 /**
- * Why a drive card cannot start right now, in a few words, or "" when it can. The agent still
- * checks everything again (and the override flow is unchanged): this only explains the button.
+ * Why a drive card cannot start right now, in a few words, or "" when it can. Only the car's
+ * state is looked at here; checks that block are `readiness`, and cautions never block.
  */
 export function driveBlocked(status: Status | null, store: OpsStore, agentUp: boolean): string {
   if (!agentUp) return "Car offline";
@@ -100,6 +100,50 @@ export function driveBlocked(status: Status | null, store: OpsStore, agentUp: bo
   return "";
 }
 
+// -- warn, do not block --------------------------------------------------------------------------
+
+export interface Readiness {
+  state: "ready" | "warnings" | "blocked";
+  /** Required, hard and red: the drive cannot start (the agent refuses it too). */
+  blocks: Check[];
+  /** Required and not green otherwise: shown, logged by the agent, never blocking. */
+  warnings: Check[];
+}
+
+/** An older agent does not say which checks are hard; these are the ones it never lets past. */
+const HARD_IDS = ["stack", "recorder", "disk"];
+
+export function readiness(status: Status): Readiness {
+  const bad = status.checks.checks.filter((c) => c.required && c.level !== "green");
+  const blocks = bad.filter((c) => (c.hard ?? HARD_IDS.includes(c.id)) && c.level === "red");
+  const warnings = bad.filter((c) => !blocks.includes(c));
+  return { state: blocks.length ? "blocked" : warnings.length ? "warnings" : "ready", blocks, warnings };
+}
+
+/** A check in plain words, for example "Battery low: 10.9 V, 3.63 V per cell". */
+export function cautionText(c: Check): string {
+  if (c.id === "battery") {
+    const volts = /([\d.]+) V read/.exec(c.detail);
+    const cell = /([\d.]+) V per cell/.exec(c.detail);
+    if (volts && cell && !c.detail.includes("above a full cell")) {
+      return `Battery ${c.level === "red" ? "very low" : "low"}: ${Number(volts[1]).toFixed(1)} V, ${cell[1]} V per cell`;
+    }
+  }
+  return `${c.label}: ${c.detail}`;
+}
+
+/** What to do about a check that blocks. */
+export function blockFix(c: Check): string {
+  if (c.id === "stack") return "Press Start car.";
+  if (c.id === "recorder") return "Stop car, then Start car.";
+  if (c.id === "disk") return "Delete old runs in the Runs tab.";
+  return "See System, Health.";
+}
+
+export function warningsText(n: number): string {
+  return `Ready, ${n} warning${n === 1 ? "" : "s"}`;
+}
+
 // -- pills -------------------------------------------------------------------------------------
 
 export interface PillView {
@@ -110,19 +154,20 @@ export interface PillView {
 
 export function readyPill(status: Status | null): PillView {
   if (!status) return { level: "neutral", text: "Checking" };
-  if (status.checks.ready) return { level: status.checks.overall === "amber" ? "amber" : "green", text: "Ready" };
-  const bad = status.checks.checks.filter((c) => c.required && c.level === "red");
-  return {
-    level: "red",
-    text: bad.length ? `Not ready (${bad.length})` : "Not ready",
-    title: bad.map((c) => c.label).join(", "),
-  };
+  const r = readiness(status);
+  if (r.state === "ready") return { level: "green", text: "Ready" };
+  if (r.state === "warnings") {
+    return { level: "amber", text: warningsText(r.warnings.length), title: r.warnings.map(cautionText).join("; ") };
+  }
+  return { level: "red", text: "Cannot drive", title: r.blocks.map(cautionText).join("; ") };
 }
 
-export function recordingPill(bags: BagInfo[], status: Status | null): PillView {
+export function recordingPill(bags: BagInfo[], status: Status | null, quiet = false): PillView {
   const bag = bags.find((b) => b.active);
   if (!bag) {
-    if (status?.stack.running && !status.stack.recorder) return { level: "red", text: "Not recording" };
+    if (status?.stack.running && !status.stack.recorder) {
+      return quiet ? { level: "neutral", text: "Not recording yet" } : { level: "red", text: "Not recording" };
+    }
     return { level: "neutral", text: "Not recording" };
   }
   return {
@@ -132,14 +177,70 @@ export function recordingPill(bags: BagInfo[], status: Status | null): PillView 
   };
 }
 
+/** The word next to a voltage that is not fine, or "". */
+export function batteryWord(level: Level): string {
+  return level === "red" ? "Very low" : level === "amber" ? "Low" : "";
+}
+
 export function batteryPill(volts: Freshness<number>, cells: number): PillView {
   if (volts.value === null) return { level: "neutral", text: "No battery data" };
-  const b = batteryReading(volts.value, { cells, cellGreenV: 3.7, cellRedV: 3.5 });
+  const b = batteryReading(volts.value, { ...DEFAULT_BATTERY, cells });
+  const word = batteryWord(b.level);
   return {
     level: volts.stale ? "neutral" : b.level,
-    text: `${volts.value.toFixed(1)} V${volts.stale ? ` (${ageLabel(volts.ageS)})` : ""}`,
+    text: `${volts.value.toFixed(1)} V${word ? ` ${word}` : ""}${volts.stale ? ` (${ageLabel(volts.ageS)})` : ""}`,
     title: b.perCell === null ? undefined : `${b.perCell.toFixed(2)} V per cell`,
   };
+}
+
+// -- quiet startup -------------------------------------------------------------------------------
+
+/** How long the sensors get after the nodes or the stack come up before red means a fault. */
+export const SETTLE_MS = 15_000;
+/** A Jetson that booted this recently may still be starting its own stack. */
+const BOOT_S = 90;
+
+/**
+ * Says when red checks are only a stack starting (or stopping): while the app's own operation is
+ * in flight, and for the first seconds of a stack that came up by itself (autostart, terminal).
+ */
+export class StartupTracker {
+  private since: number | null = null;
+  private was: boolean | null = null;
+
+  update(status: Status, now: number): void {
+    const up = status.stack.running;
+    const fresh = this.was === false || (this.was === null && (status.uptime_s ?? Infinity) < BOOT_S);
+    if (!up) this.since = null;
+    else if (fresh) this.since = now;
+    this.was = up;
+    if (up && readiness(status).state === "ready") this.since = null;
+  }
+
+  /** The app's own start finished: nothing more to wait for. */
+  settle(): void {
+    this.since = null;
+  }
+
+  quiet(now: number, opActive: boolean): boolean {
+    return opActive || (this.since !== null && now - this.since < SETTLE_MS);
+  }
+}
+
+// -- keyboard ------------------------------------------------------------------------------------
+
+export type KeyAction = { kind: "stop" } | { kind: "tab"; index: number } | null;
+
+/** Esc stops (even while typing); Cmd or Ctrl with 1 to `tabs` picks a tab. */
+export function keyAction(
+  e: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; repeat?: boolean },
+  tabs = 5,
+): KeyAction {
+  if (e.repeat) return null;
+  if (e.key === "Escape") return { kind: "stop" };
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return null;
+  const n = Number(e.key);
+  return Number.isInteger(n) && n >= 1 && n <= tabs ? { kind: "tab", index: n - 1 } : null;
 }
 
 export type ConnLabel = "connected" | "reconnecting" | "live-down";

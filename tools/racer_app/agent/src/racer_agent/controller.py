@@ -49,6 +49,9 @@ HOST_FACTS_FILE = "host_facts.json"
 OPERATOR_MARKS_FILE = "operator_marks.json"
 #: The longest note a mark keeps.
 OPERATOR_MARK_NOTE_MAX = 80
+#: The policy loader is a docker run per policy directory (seconds each); the status poll reuses
+#: its answer this long. Starting a policy always runs it again.
+POLICY_STATUS_TTL_S = 60.0
 SNAPSHOT_TTL_S = 2.0  # a status poll costs about five docker CLI calls; share them
 HEARTBEAT_UNIT = "racer-heartbeat.service"
 GROWTH_WINDOW_S = 30.0  # the bag growth rate is averaged over this long
@@ -201,6 +204,8 @@ class Controller:
         self.ros = ros
         self.actions = actions
         self._clock = clock
+        self._policy_lock = threading.Lock()
+        self._policy_seen: tuple[float, dict[str, Any]] | None = None
         self._sleep = sleep
         self._defer = defer or self._timer_defer
         self._lock = threading.RLock()  # stack / camera operations
@@ -351,7 +356,7 @@ class Controller:
             "uptime_s": snap.uptime_s,
             "ros_connected": bool(snap.ros and snap.ros.connected),
             "autostart": self.autostart_enabled(),
-            "policy": self.policy_status(),
+            "policy": self.policy_status_cached(),
             "perception": self.perception_status(snap),
             "spiderbot": self.spiderbot_status(),
             "thresholds": {
@@ -403,7 +408,7 @@ class Controller:
                 p: dict(zip(("min", "max"), self.gap_follow_speed_limits(p)))
                 for p in cmd.GAP_FOLLOW_PROFILES
             },
-            "policy": self.policy_status(),
+            "policy": self.policy_status_cached(),
             "pnp": self.pnp_status(),
             "patrols": self.patrols(),
             "spiderbot_rules": list(cmd.SPIDERBOT_RULES),
@@ -886,6 +891,16 @@ class Controller:
                 "publishing, and is perception in pose mode?)",
                 409,
             )
+
+    def policy_status_cached(self) -> dict[str, Any]:
+        """`policy_status` for the polls: a slow check must not hold up every status reply."""
+        with self._policy_lock:
+            now = self._clock()
+            if self._policy_seen and 0 <= now - self._policy_seen[0] < POLICY_STATUS_TTL_S:
+                return self._policy_seen[1]
+            status = self.policy_status()
+            self._policy_seen = (self._clock(), status)
+            return status
 
     def policy_status(self) -> dict[str, Any]:
         """Is an ML policy launchable? Only if a policy dir passes racer_policy's own loader."""

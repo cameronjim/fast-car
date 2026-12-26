@@ -8,9 +8,9 @@ not touched and cannot be from here.
 
 Safety rules enforced in `_gate_drive`:
   * the stack must be running and its bag recorder must be running (invariant 5), and the disk
-    must not be so full the recorder will die: these can NOT be overridden;
-  * every other required pre-drive check must be green, or the caller passes `override` with a
-    reason, and the override is written to the action log.
+    must not be so full the recorder will die: these refuse the drive;
+  * every other required pre-drive check that is not green only WARNS: the drive starts, the
+    reply lists the warnings and the action log records them (owner, 2026-12-26).
 """
 
 from __future__ import annotations
@@ -115,6 +115,11 @@ class Raceline:
 
 #: Brief 39: the lap counter's camera records at this rate so a bag can be replayed by the counter.
 CAMERA_LAP_RECORD_RATE_HZ = 10.0
+
+
+def _warning_lines(warnings: list[dict[str, str]]) -> list[str]:
+    """Pre-drive warnings as the action log stores them."""
+    return [f"{w['label']} ({w['level']}): {w['detail']}" for w in warnings]
 
 
 def _describe_laps(params: dict[str, Any]) -> str:
@@ -1043,26 +1048,17 @@ class Controller:
             timeout=60,
         )
 
-    def _gate_drive(self, override: bool, reason: str) -> bool:
-        """Apply the pre-drive rules. Returns True when an override was used."""
+    def _gate_drive(self) -> list[dict[str, str]]:
+        """Refuse on a red hard check. Returns the other non-green required checks as warnings."""
         report = self.report(fresh=True)
         hard = report.hard_failures
         if hard:
             msg = "refused: " + "; ".join(f"{c.label}: {c.detail}" for c in hard)
             raise ActionError(msg, 409, {"failing": [c.id for c in hard], "overridable": False})
-        bad = report.not_green_required
-        if not bad:
-            return False
-        names = "; ".join(f"{c.label} ({c.level}): {c.detail}" for c in bad)
-        if not override:
-            raise ActionError(
-                f"pre-drive checks are not all green: {names}",
-                409,
-                {"failing": [c.id for c in bad], "overridable": True},
-            )
-        if len(reason.strip()) < 3:
-            raise ActionError("an override needs a reason", 400)
-        return True
+        return [
+            {"id": c.id, "label": c.label, "level": c.level, "detail": c.detail}
+            for c in report.not_green_required
+        ]
 
     def _tracker_precondition(self, snap: Snapshot) -> None:
         if snap.stack_flags.get("localization") != "true":
@@ -1081,8 +1077,6 @@ class Controller:
         mode: str,
         profile: str = "",
         raceline: str = "",
-        override: bool = False,
-        override_reason: str = "",
         actor: str = "",
         patrol: str = "",
         rule: str = "arms_raised",
@@ -1144,7 +1138,6 @@ class Controller:
         with self._drive_lock:
             with self._gen_lock:
                 generation = self._stop_generation
-            used_override = False
             try:
                 ros_cmd, label, resolved = self._prepare_drive(
                     mode,
@@ -1179,7 +1172,7 @@ class Controller:
                     ),
                 )
                 params.update(resolved)
-                used_override = self._gate_drive(override, override_reason)
+                warnings = self._gate_drive()
                 already = self.drive_mode()
                 if already is not None:
                     raise ActionError(
@@ -1231,10 +1224,9 @@ class Controller:
                 actor,
                 f"running as {running}" + _describe(mode, params),
                 params=params,
-                override=used_override,
-                override_reason=override_reason if used_override else "",
+                warnings=_warning_lines(warnings),
             )
-            return {"message": f"{running} started", "mode": running, "override": used_override}
+            return {"message": f"{running} started", "mode": running, "warnings": warnings}
 
     def _prepare_drive(
         self,
@@ -1641,9 +1633,7 @@ class Controller:
         self._log("stop_all", True, actor, detail)
         return {"message": detail, "was_running": killed}
 
-    def park_command(
-        self, name: str, override: bool = False, override_reason: str = "", actor: str = ""
-    ) -> dict[str, Any]:
+    def park_command(self, name: str, actor: str = "") -> dict[str, Any]:
         action = f"park.{name}"
         service = cmd.PARK_SERVICES.get(name)
         if service is None:
@@ -1652,10 +1642,10 @@ class Controller:
         if mode is None or not mode.startswith("park"):
             self._log(action, False, actor, "park launch is not running")
             raise ActionError("start the park launch first", 409)
-        used_override = False
+        warnings: list[dict[str, str]] = []
         if name != "abort":  # abort always goes through, with no checks in the way
             try:
-                used_override = self._gate_drive(override, override_reason)
+                warnings = self._gate_drive()
             except ActionError as exc:
                 self._log(action, False, actor, exc.message)
                 raise
@@ -1670,12 +1660,11 @@ class Controller:
             ok,
             actor,
             msg,
-            override=used_override,
-            override_reason=override_reason if used_override else "",
+            warnings=_warning_lines(warnings) if ok else None,
         )
         if not ok:
             raise ActionError(msg, 500)
-        return {"message": f"{name}: ok"}
+        return {"message": f"{name}: ok", "warnings": warnings}
 
     # ------------------------------------------------------------------------------------
     # maps

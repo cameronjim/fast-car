@@ -3,11 +3,11 @@
 No I/O in here. `collect.py` builds the Snapshot from docker, systemd, sysfs and the foxglove
 socket; this module only judges it, so every threshold is table-testable.
 
-A check is REQUIRED when a drive should not start while it is not green. Optional checks (Wi-Fi,
-cameras, uptime, containers) are shown but never gate. `hard` marks the few that can never be
-overridden, because overriding them would break CLAUDE.md invariant 5 (every run is logged):
-the stack and its recorder must be running, and the disk must not be so full that the
-recorder will die mid-run.
+A REQUIRED check that is not green is reported as a warning when a drive starts; it does not
+block. Optional checks (Wi-Fi, cameras, uptime, containers) are shown and never warn. `hard`
+marks the few that refuse a drive when red, because driving then would break CLAUDE.md
+invariant 5 (every run is logged): the stack and its recorder must be running, and the disk
+must not be so full that the recorder will die mid-run.
 """
 
 from __future__ import annotations
@@ -275,6 +275,7 @@ class Report:
         return {
             "overall": self.overall,
             "ready": self.all_required_green,
+            "can_drive": not self.hard_failures,
             "checks": [
                 {
                     "id": c.id,

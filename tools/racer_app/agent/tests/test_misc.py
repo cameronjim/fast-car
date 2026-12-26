@@ -102,10 +102,16 @@ def test_action_log_round_trip_newest_first(tmp_path):
     assert entries[0]["params"] == {"i": 4} and entries[0]["ts"] == 105.0
 
 
-def test_action_log_records_overrides(tmp_path):
-    log = ActionLog(tmp_path / "a.jsonl")
-    log.add("drive", True, override=True, override_reason="bench")
-    assert log.tail(1)[0]["override_reason"] == "bench"
+def test_action_log_records_warnings_and_returns_old_override_lines(tmp_path):
+    path = tmp_path / "a.jsonl"
+    old = {"ts": 1.0, "action": "drive", "ok": True, "override": True, "override_reason": "x"}
+    path.write_text(json.dumps(old) + "\n")
+    log = ActionLog(path)
+    log.add("drive", True, warnings=["Battery (red): 9.90 V"])
+    log.add("drive", True, warnings=[])
+    empty, warned, kept = log.tail(3)
+    assert "warnings" not in empty and warned["warnings"] == ["Battery (red): 9.90 V"]
+    assert kept == old
 
 
 def test_action_log_is_capped_and_survives_corruption(tmp_path):

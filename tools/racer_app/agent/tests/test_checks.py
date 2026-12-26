@@ -54,8 +54,8 @@ def test_everything_healthy_is_green_and_ready():
 
 
 def test_status_says_which_checks_are_hard():
-    """The app offers the override before the first press; it must know which red checks no
-    override can pass (2026-12-07), so `hard` is in the status."""
+    """The app must know which red checks refuse a drive (2026-12-07), so `hard` is in the
+    status."""
     report = ck.evaluate(snap(recorder_running=False, ros=ros(voltage=10.9)), T)
     checks = {c["id"]: c for c in report.as_dict()["checks"]}
     assert checks["recorder"]["hard"] is True and checks["recorder"]["level"] == ck.RED
@@ -284,3 +284,12 @@ def test_not_green_required_lists_amber_and_red():
 
 def test_worst_of_empty_is_green():
     assert ck.worst([]) == ck.GREEN
+
+
+def test_can_drive_is_false_only_for_a_red_hard_check():
+    low = ck.evaluate(snap(ros=ros(voltage=9.9)), T).as_dict()
+    assert low["can_drive"] is True and low["ready"] is False and low["overall"] == ck.RED
+    amber_disk = ck.evaluate(snap(disk_free_gb=10.0), T).as_dict()
+    assert amber_disk["can_drive"] is True
+    for broken in ({"stack_running": False}, {"recorder_running": False}, {"disk_free_gb": 2.0}):
+        assert ck.evaluate(snap(**broken), T).as_dict()["can_drive"] is False

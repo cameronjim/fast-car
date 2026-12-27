@@ -244,6 +244,15 @@ class LapMemoryNode(Node):
             0.1,
             25.0,
         )
+        heading_slack_per_m = declare(
+            "heading_slack_per_m",
+            ExternalConfig().heading_slack_per_m,
+            "camera and truth sources: a lap's heading may miss one turn by this times its length "
+            "(rad per metre) when that is more than the registered 1.2 rad, at most 2.5 rad. "
+            "0 = the registered rule. pnp.launch.py sets it for driving_reference runs.",
+            0.0,
+            0.5,
+        )
         line_len = declare(
             "start_line_length_m",
             _DEFAULTS.start_line_length_m,
@@ -731,6 +740,7 @@ class LapMemoryNode(Node):
             external=(
                 ExternalConfig(
                     max_event_latency_s=float(max_event_latency),
+                    heading_slack_per_m=float(heading_slack_per_m),
                     min_lap_length_m=float(min_len),
                     length_ratio_min=float(length_ratio_min),
                     length_ratio_max=float(length_ratio_max),

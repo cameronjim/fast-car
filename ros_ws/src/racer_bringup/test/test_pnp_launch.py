@@ -1276,6 +1276,7 @@ def test_the_window_rule_raises_the_lap_nodes_event_latency(
     )
     p = _flat_params(_laps_nodes(m._make_actions(ctx))[0])
     assert p.get("max_event_latency_s") == expected
+    assert p.get("heading_slack_per_m") == (None if expected is None else 0.1)
 
 
 @pytest.mark.parametrize(
@@ -1659,6 +1660,7 @@ def test_profile_prototype_builds_the_whole_learned_stack(monkeypatch, tmp_path)
     for k, v in planner.items():
         assert q[k] == v, k
     assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
+    assert p["heading_slack_per_m"] == 0.1  # a long lap may carry more steering offset
     assert p["max_event_latency_s"] == 10.0  # the window rule reports a quarter lap late
     # nothing on the command path changed
     assert not any("/drive" in str(getattr(a, "_Node__remappings", "")) for a in actions)

@@ -54,6 +54,9 @@ EXTERNAL_SOURCES = ("camera", "truth")
 #: Odometry history kept (seconds). A crossing is placed back in it by its time; an event is
 #: rejected after `max_event_latency_s` (2.5 s), so 30 s is generous.
 HISTORY_S = 30.0
+#: The length scaled heading slack never passes this: under pi, so a lap with no net turn and a
+#: double lap (4 pi) stay doubtful at any length.
+HEADING_SLACK_MAX_RAD = 2.5
 #: Tolerance of "within" and "at least" against the float noise of a difference of two lengths
 #: (convention, as `pnp_session.lap_c0.EPS`): far below anything a wheel can measure.
 EPS = 1e-9
@@ -105,6 +108,12 @@ class ExternalConfig:
     min_lap_length_m: float = 3.0
     #: A lap's heading must be within this of 2 pi in magnitude.
     heading_slack_rad: float = 1.2
+    #: Owner, 2026-12-27 (not registered): the slack grows with the lap, to this times the lap
+    #: length when that is more than `heading_slack_rad`, at most `HEADING_SLACK_MAX_RAD`. The
+    #: heading is integrated from the steering, so a small steering offset adds an error per metre:
+    #: that day 0.045 rad/m against the LiDAR, 1.0 to 1.4 rad over a 19 m lap.
+    #: 0.0 (the default): the registered fixed slack.
+    heading_slack_per_m: float = 0.0
     #: The lap length band, the scan gate's `BAND_ABS_M` and `BAND_REL`.
     band_abs_m: float = BAND_ABS_M
     band_rel: float = BAND_REL
@@ -133,6 +142,7 @@ class ExternalConfig:
             "future_tol_s",
             "min_lap_length_m",
             "heading_slack_rad",
+            "heading_slack_per_m",
             "band_abs_m",
             "band_rel",
             "overdue_factor",
@@ -144,6 +154,8 @@ class ExternalConfig:
         ):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"ExternalConfig.{name} must be finite")
+        if self.heading_slack_per_m < 0.0:
+            raise ValueError("heading_slack_per_m must not be negative")
         if self.length_median_laps < 1:
             raise ValueError("length_median_laps must be at least 1")
         if self.overdue_factor <= 1.0:
@@ -155,6 +167,11 @@ class ExternalConfig:
                 "length_ratio_min and length_ratio_max: both 0 (the band), or "
                 "0 < min < 1 < max < 2 (a double lap must stay outside)"
             )
+
+    def heading_slack_for(self, length_m: float) -> float:
+        """The heading slack (rad) of a lap of this length."""
+        scaled = min(self.heading_slack_per_m * max(0.0, length_m), HEADING_SLACK_MAX_RAD)
+        return max(self.heading_slack_rad, scaled)
 
     @property
     def length_ratio(self) -> bool:
@@ -573,7 +590,7 @@ class ExternalLapGate:
             off_band = math.isfinite(ref) and abs(length - ref) > self.band_m() + EPS
         if too_short or off_band or not math.isfinite(length):
             reasons.append("length")
-        if not (abs(abs(heading) - TWO_PI) <= c.heading_slack_rad + EPS):
+        if not (abs(abs(heading) - TWO_PI) <= c.heading_slack_for(length) + EPS):
             reasons.append("heading")
         if odometry_anchor:
             reasons.append("anchor")

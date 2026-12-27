@@ -983,6 +983,8 @@ def lap_counter_actions(
                 [
                     ("driving_reference", "true"),
                     ("lap_gate_ratio", repr(float(lap_gate_ratio))),
+                    # lap 1 must not depend on how the car was aimed at the start (2026-12-27)
+                    ("start_stretch", "true"),
                 ]
                 if driving_reference
                 else []

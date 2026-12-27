@@ -532,7 +532,12 @@ def test_driving_reference_passes_nothing_to_the_counter_by_default() -> None:
 def test_driving_reference_on_passes_the_switch_and_the_ratio_to_the_counter() -> None:
     m = _module()
     args = _counter_include_args(m, driving_reference=True, lap_gate_ratio=0.8)
-    assert args == {"rate_hz": "30.0", "driving_reference": "true", "lap_gate_ratio": "0.8"}
+    assert args == {
+        "rate_hz": "30.0",
+        "driving_reference": "true",
+        "lap_gate_ratio": "0.8",
+        "start_stretch": "true",
+    }
 
 
 def test_lap_descriptor_bundle_is_passed_to_the_counter_only_when_named() -> None:

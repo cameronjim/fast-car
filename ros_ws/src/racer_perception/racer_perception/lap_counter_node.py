@@ -220,6 +220,18 @@ class LapCounterNode(Node):
             "With driving_reference: a window peak must be followed by a fall this large (P5).",
             floating_point_range=unit,
         )
+        declare(
+            "start_stretch",
+            _DEFAULTS.start_stretch,
+            "With driving_reference: lap 1 is also counted when the first metres of driving are "
+            "seen again, so the aim of the car at the start does not matter.",
+        )
+        declare(
+            "stretch_threshold",
+            _DEFAULTS.stretch_threshold,
+            "With start_stretch: mean similarity over the stretch that counts.",
+            floating_point_range=unit,
+        )
 
         def get(name):
             return self.get_parameter(name).value
@@ -241,6 +253,8 @@ class LapCounterNode(Node):
             window_close_ratio=float(get("window_close_ratio")),
             window_floor=float(get("window_floor")),
             peak_fall=float(get("peak_fall")),
+            start_stretch=bool(get("start_stretch")),
+            stretch_threshold=float(get("stretch_threshold")),
         )
         cfg.validate()  # bad thresholds are a hard refusal, not a warning
         self._reduction = int(get("decode_reduction"))

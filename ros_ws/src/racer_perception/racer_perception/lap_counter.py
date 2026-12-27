@@ -53,6 +53,16 @@ camera counted, and:
      a row (the monitor warns at two). Every event with the switch on says `anchor`: "camera" or
      "odometry".
 
+Start stretch (2026-12-27, `start_stretch`, default off, needs `driving_reference`): a standing
+reference that was aimed differently from the driving line never matches (runs of 2026-12-27: 0.61
+to 0.77 on every lap). So the views along the first `stretch_end_m` of path are kept too, one per
+`_STRETCH_STEP_M`. If lap 1 has not been counted by the standing reference, the mean similarity of
+the latest stretch of driving against that first stretch (same spacing) is a lap 1 crossing once it
+peaked at `stretch_threshold` or more and fell `_STRETCH_FALL` or `_STRETCH_PAST_M` of path went by.
+The path of the lap is the distance between the two stretches, so the event is stamped where the car
+passed the START, not where it was recognised, and the view there becomes the driving reference.
+Lap 2 onwards is unchanged.
+
 Heading turns (yaw rate integrated from odometry) are reported with each lap as a cross-check
 only: a lap of an oval is about one turn. They never count or veto a lap.
 
@@ -64,6 +74,7 @@ constants live here.
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -86,6 +97,11 @@ _MAX_ODOM_DT_S = 0.5
 #: never comes (the car stopped after the line at the end of a run). Same role as
 #: `peak_window_max_s` for the lap 1 rule.
 _STANDING_MPS = 0.05
+#: Start stretch: path between two kept views, metres.
+_STRETCH_STEP_M = 0.1
+#: Start stretch: the match is over once it is this far below its peak, or this much path later.
+_STRETCH_FALL = 0.10
+_STRETCH_PAST_M = 0.5
 
 
 @dataclass(frozen=True)
@@ -129,6 +145,15 @@ class LapConfig:
     window_floor: float = 0.70
     #: With driving_reference: a window peak counts once a later sample is this far below it.
     peak_fall: float = 0.15
+    #: Lap 1 may also be counted by the first stretch of driving (needs driving_reference).
+    start_stretch: bool = False
+    #: The stretch, metres of path after the reference was captured. Its start leaves the standing
+    #: view and the pull-away behind.
+    stretch_begin_m: float = 0.5
+    stretch_end_m: float = 2.5
+    #: Mean similarity over the stretch that counts as the same stretch (2026-12-27 replay: the
+    #: right place read 0.70 to 0.88, everywhere else on that track 0.31 or less).
+    stretch_threshold: float = 0.60
 
     def validate(self) -> None:
         for f in fields(self):
@@ -158,6 +183,12 @@ class LapConfig:
             raise ValueError("window_floor must be in (0, 1]")
         if not 0.0 < self.peak_fall < 1.0:
             raise ValueError("peak_fall must be in (0, 1)")
+        if self.start_stretch and not self.driving_reference:
+            raise ValueError("start_stretch needs driving_reference")
+        if not 0.0 <= self.stretch_begin_m <= self.stretch_end_m - 5 * _STRETCH_STEP_M:
+            raise ValueError("need 0 <= stretch_begin_m and at least 0.5 m of start stretch")
+        if not 0.0 < self.stretch_threshold <= 1.0:
+            raise ValueError("stretch_threshold must be in (0, 1]")
 
     @classmethod
     def field_names(cls) -> list[str]:
@@ -327,6 +358,12 @@ class LapCounter:
         self._armed = False
         self._suppressed = False
         self._window: dict[str, Any] | None = None
+        # start stretch: the first views, and the views of the latest path (one per step each)
+        self._stretch: list[np.ndarray] = []
+        self._recent: deque[dict[str, Any]] = deque()
+        self._stretch_best: dict[str, Any] | None = None
+        self._stretch_blocked = False
+        self.stretch_similarity: float | None = None
         self._expect: dict[str, Any] | None = None  # P5: where the odometry put the line this lap
         self.missed_streak = 0
         self.missed_laps = 0
@@ -414,6 +451,11 @@ class LapCounter:
         if self._window_mode():
             return self._window_step(t, s, sig, which)
 
+        if cfg.start_stretch:
+            event = self._stretch_step(t, sig)
+            if event is not None:
+                return event
+
         if self._window is not None:
             w = self._window
             if s > w["peak"]:
@@ -445,6 +487,70 @@ class LapCounter:
             "ref": which,
         }
         return None
+
+    def _stretch_step(self, t: float, sig: np.ndarray | None) -> LapEvent | None:
+        """Lap 1 by the start stretch (see the module text). Works on path steps, not on frames:
+        one view per `_STRETCH_STEP_M`, so speed does not change what is compared."""
+        cfg = self.cfg
+        if sig is None:
+            return None
+        dist = self.distance_m - self._lap_start_dist
+        step = int(dist / _STRETCH_STEP_M)
+        if self._recent and step <= self._recent[-1]["step"]:
+            return None
+        # a camera gap longer than a step repeats this view, so the spacing stays even
+        first = step if not self._recent else self._recent[-1]["step"] + 1
+        for k in range(first, step + 1):
+            self._recent.append(
+                {"step": k, "t": t, "dist": self.distance_m, "yaw": self.yaw_rad, "sig": sig}
+            )
+        begin = round(cfg.stretch_begin_m / _STRETCH_STEP_M)
+        end = round(cfg.stretch_end_m / _STRETCH_STEP_M)
+        keep = end + round(_STRETCH_PAST_M / _STRETCH_STEP_M) + 5
+        while len(self._recent) > keep:
+            self._recent.popleft()
+        n = end - begin + 1
+        if len(self._stretch) < n:
+            if step >= end:
+                by_step = {v["step"]: v["sig"] for v in self._recent}
+                views = [by_step.get(k) for k in range(begin, end + 1)]
+                self._stretch = [v for v in views if v is not None]
+                if len(self._stretch) < n:  # a long camera gap in the stretch: no such reference
+                    self._stretch = []
+            return None
+        if step - end < cfg.min_lap_distance_m / _STRETCH_STEP_M:
+            return None
+        latest = list(self._recent)[-n:]
+        score = float(np.mean([np.dot(a, b["sig"]) for a, b in zip(self._stretch, latest)]))
+        first_look = self.stretch_similarity is None
+        self.stretch_similarity = score
+        if first_look or self._stretch_blocked:
+            # already matching at the shortest lap: the peak is behind it, that match is not a lap
+            self._stretch_blocked = score >= cfg.stretch_threshold
+            if self._stretch_blocked:
+                return None
+        best = self._stretch_best
+        if score >= cfg.stretch_threshold and (best is None or score > best["peak"]):
+            # the car passed the start `end` steps before this point
+            at = next((v for v in self._recent if v["step"] == step - end), None)
+            if at is not None and at["t"] - self._lap_start_t >= cfg.min_lap_time_s:
+                self._stretch_best = {**at, "peak": score, "seen": step}
+            return None
+        if best is None or not (
+            score <= best["peak"] - _STRETCH_FALL
+            or (step - best["seen"]) * _STRETCH_STEP_M >= _STRETCH_PAST_M
+        ):
+            return None
+        self._stretch_best = None
+        self._window = {
+            "peak": best["peak"],
+            "t": best["t"],
+            "dist": best["dist"],
+            "yaw": best["yaw"],
+            "sig": best["sig"],
+            "ref": REFERENCE_DRIVING,
+        }
+        return self._close_window()
 
     def lap_length_m(self) -> float | None:
         """The lap length the window scales with: the median odometry distance of the last
@@ -624,4 +730,6 @@ class LapCounter:
             out["window_open"] = self._window is not None and self._window_mode()
             out["missed_streak"] = self.missed_streak
             out["missed_laps"] = self.missed_laps
+        if self.cfg.start_stretch:
+            out["stretch_similarity"] = self.stretch_similarity
         return out

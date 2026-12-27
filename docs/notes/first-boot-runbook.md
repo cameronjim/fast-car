@@ -1669,7 +1669,7 @@ docker run --rm -it --name car-camera --network host \
 Leave the `FASTRTPS_DEFAULT_PROFILES_FILE` line in: without it car-stack sees the camera
 topics but receives no frames (reproduced on the Mac, see the build log). Other arguments:
 `usb:=false` or `csi:=false` to start one camera, `usb_width`/`usb_height`/`usb_fps`,
-`csi_width`/`csi_height`/`csi_fps`, `csi_flip_method:=2` for an upside-down CSI mount, and
+`csi_width`/`csi_height`/`csi_fps`, `csi_flip_method` for how the CSI camera is mounted (default 1, on its side; 2 is upside down), and
 `jpeg_quality:=60` (reaches both cameras) to shrink the bag.
 
 Expect, from the two nodes:
@@ -1742,8 +1742,8 @@ the WiFi. Expect a live picture at whatever rate the WiFi carries (below the cam
 is normal over WiFi; `camera_check` is the rate measurement, not Foxglove). Without car-stack
 running, start a bridge in car-camera the way LiDAR step L5 does
 (`docker exec -it car-camera bash -lc '... exec ros2 run foxglove_bridge foxglove_bridge
---ros-args -p port:=8765'`). If the CSI picture is upside down, restart car-camera with
-`csi_flip_method:=2`.
+--ros-args -p port:=8765'`). If the CSI picture is not upright, restart car-camera with
+another `csi_flip_method` (0 none, 1 and 3 quarter turns, 2 half a turn).
 
 ### C8. Recording and bag growth
 

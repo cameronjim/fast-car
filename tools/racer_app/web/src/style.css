@@ -456,7 +456,7 @@ canvas.square { width: 100%; aspect-ratio: 1; background: var(--bg); border-radi
 canvas.stale { opacity: 0.45; }
 .camgrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
 .camgrid figure { margin: 0; display: grid; gap: var(--s1); }
-.camgrid img, .ph { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--bg); border-radius: var(--r-md); display: block; }
+.camgrid img, .ph { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: var(--bg); border-radius: var(--r-md); display: block; }
 .ph { display: grid; place-items: center; color: var(--text-3); font-size: var(--t-xs); text-align: center; padding: var(--s1); border: 1px dashed var(--line-strong); }
 figcaption { font-size: var(--t-xs); color: var(--text-3); }
 .events { list-style: none; margin: 0; padding: 0; display: grid; max-height: 260px; overflow: auto; }

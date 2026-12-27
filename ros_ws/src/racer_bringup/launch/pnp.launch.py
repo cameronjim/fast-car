@@ -880,6 +880,21 @@ def _length_ratio_params(length_ratio: tuple[float, float], lap_source: str) -> 
     return {"length_ratio_min": lo, "length_ratio_max": hi}
 
 
+#: The counter's window rule (driving_reference, PLAN_PNP P5) reports a crossing when the car is a
+#: quarter lap past the line. On the 20 m track of 2026-12-27 that was 6.4 to 6.7 s, over the gate's
+#: registered 2.5 s: every lap after the first was rejected and the cap never rose. 10 s covers a
+#: quarter of a 20 m lap down to 0.5 m/s (owner, 2026-12-27; not registered).
+WINDOW_EVENT_LATENCY_S = 10.0
+
+
+def lap_event_latency_parameters(driving_reference: bool, lap_source: str) -> dict:
+    """The lap node's `max_event_latency_s` when its events come from the window rule, else nothing
+    (the registered 2.5 s)."""
+    if driving_reference and lap_source == "camera":
+        return {"max_event_latency_s": WINDOW_EVENT_LATENCY_S}
+    return {}
+
+
 def lap_shadow_parameters(
     dynamics_bundle: str, v_max_mps: float, lap_shadow: str, laser_yaw_from_vehicle_params: bool
 ) -> dict:
@@ -1307,6 +1322,7 @@ def _make_actions(context: LaunchContext) -> list:
             lap_source,
             (float(arg("lap_length_ratio_min")), float(arg("lap_length_ratio_max"))),
         )
+        lap_params.update(lap_event_latency_parameters(driving_reference, lap_source))
         variant = LaunchConfiguration("dv1_variant", default="registered").perform(context)
         dv1_lap, dv1_planner = dv1_variant_parameters(variant.strip(), arg("lap_mode"))
         lap_params.update(dv1_lap)
@@ -1404,12 +1420,15 @@ def _make_actions(context: LaunchContext) -> list:
             output="screen",
             parameters=[
                 *([arg("params_file")] if arg("params_file") else []),
-                lap_shadow_parameters(
-                    arg("dynamics_bundle"),
-                    v_max,
-                    lap_shadow,
-                    perception_params["laser_yaw_from_vehicle_params"],
-                ),
+                {
+                    **lap_shadow_parameters(
+                        arg("dynamics_bundle"),
+                        v_max,
+                        lap_shadow,
+                        perception_params["laser_yaw_from_vehicle_params"],
+                    ),
+                    **lap_event_latency_parameters(driving_reference, lap_shadow),
+                },
             ],
             remappings=[scan_remapping] if scan_remapping else None,
         )

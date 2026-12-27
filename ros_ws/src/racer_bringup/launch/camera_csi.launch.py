@@ -66,6 +66,8 @@ ENABLED_TRANSPORTS = ["image_transport/raw", "image_transport/compressed"]
 #: nvvidconv flip-method values: 0 none, 1 counter-clockwise 90, 2 rotate 180, 3 clockwise 90,
 #: 4 horizontal flip, 5 upper-right diagonal, 6 vertical flip, 7 upper-left diagonal.
 _FLIP_METHODS = range(8)
+#: The ones that turn the picture on its side, so the output is height x width.
+_QUARTER_TURNS = (1, 3, 5, 7)
 
 #: Launch argument name -> (default, description).
 LAUNCH_ARGUMENTS = {
@@ -80,10 +82,11 @@ LAUNCH_ARGUMENTS = {
     "height": ("720", "Capture height, pixels."),
     "fps": ("60", "Capture frame rate, frames per second."),
     "flip_method": (
-        "2",  # the car's CSI camera is mounted upside down (2026-11-12)
+        "1",  # the car's CSI camera is mounted on its side (2026-12-27; upside down, 2, before)
         (
-            "nvvidconv flip-method, 0..7 (0 none, 2 rotate 180 for an upside-down mount, "
-            "4 horizontal flip, 6 vertical flip)."
+            "nvvidconv flip-method, 0..7 (0 none, 1 and 3 quarter turns counter-clockwise and "
+            "clockwise, 2 rotate 180, 4 horizontal flip, 6 vertical flip). A quarter turn "
+            "publishes height x width."
         ),
     ),
     "jpeg_quality": (
@@ -121,12 +124,13 @@ def argus_pipeline(sensor_id: int, width: int, height: int, fps: int, flip_metho
             raise RuntimeError(f"camera_csi.launch.py: {name} must be positive, got {value}")
     if sensor_id < 0:
         raise RuntimeError(f"camera_csi.launch.py: sensor_id must be >= 0, got {sensor_id}")
+    out_w, out_h = (height, width) if flip_method in _QUARTER_TURNS else (width, height)
     return (
         f"nvarguscamerasrc sensor-id={sensor_id} ! "
         f"video/x-raw(memory:NVMM),width={width},height={height},"
         f"framerate={fps}/1,format=NV12 ! "
         f"nvvidconv flip-method={flip_method} ! "
-        f"video/x-raw,width={width},height={height},format=BGRx ! "
+        f"video/x-raw,width={out_w},height={out_h},format=BGRx ! "
         "videoconvert"
     )
 

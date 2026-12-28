@@ -418,6 +418,27 @@ def test_heading_rule(gain: float, confirmed: bool) -> None:
     assert c.heading_rad == pytest.approx(gain * TWO_PI, abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("length_m", "per_m", "slack"),
+    [
+        (18.8, 0.0, 1.2),  # the default: the registered fixed slack
+        (5.5, 0.1, 1.2),  # a short lap keeps it
+        (18.8, 0.1, 1.88),
+        (40.0, 0.1, 2.5),  # never as far as no turn or two turns
+        (math.nan, 0.1, 1.2),
+    ],
+)
+def test_heading_slack_grows_with_the_lap(length_m: float, per_m: float, slack: float) -> None:
+    cfg = ExternalConfig(heading_slack_per_m=per_m)
+    assert cfg.heading_slack_for(length_m) == pytest.approx(slack)
+
+
+def test_heading_slack_per_m_refuses_nonsense() -> None:
+    for bad in (-0.1, math.nan):
+        with pytest.raises(ValueError):
+            ExternalConfig(heading_slack_per_m=bad)
+
+
 def test_clockwise_heading_counts_in_magnitude() -> None:
     rig = Rig()
     rig.gate.on_steering(-steering_for(LAP_M))

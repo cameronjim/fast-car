@@ -532,7 +532,12 @@ def test_driving_reference_passes_nothing_to_the_counter_by_default() -> None:
 def test_driving_reference_on_passes_the_switch_and_the_ratio_to_the_counter() -> None:
     m = _module()
     args = _counter_include_args(m, driving_reference=True, lap_gate_ratio=0.8)
-    assert args == {"rate_hz": "30.0", "driving_reference": "true", "lap_gate_ratio": "0.8"}
+    assert args == {
+        "rate_hz": "30.0",
+        "driving_reference": "true",
+        "lap_gate_ratio": "0.8",
+        "start_stretch": "true",
+    }
 
 
 def test_lap_descriptor_bundle_is_passed_to_the_counter_only_when_named() -> None:
@@ -1250,6 +1255,31 @@ def test_lap_length_ratio_reaches_the_camera_lap_node(monkeypatch, tmp_path) -> 
 
 
 @pytest.mark.parametrize(
+    ("driving_reference", "source", "expected"),
+    [("true", "camera", 10.0), ("false", "camera", None), ("true", "start_scan", None)],
+)
+def test_the_window_rule_raises_the_lap_nodes_event_latency(
+    monkeypatch, tmp_path, driving_reference, source, expected
+) -> None:
+    """2026-12-27, 20 m track: the window closed 6.4 s after the line and the registered 2.5 s
+    rejected every lap. The app sends the arguments one by one, with no profile."""
+    m = _module()
+    monkeypatch.setattr(m, "recorder_in_graph", lambda *a, **k: True)
+    monkeypatch.setattr(m, "lap_counter_in_graph", lambda *a, **k: True)
+    ctx = _context(
+        lap_memory="true",
+        lap_source=source,
+        driving_reference=driving_reference,
+        dynamics_bundle=_bundle(tmp_path, 1.3),
+        v_max_mps="1.3",
+        v_lap1_mps="0.9",
+    )
+    p = _flat_params(_laps_nodes(m._make_actions(ctx))[0])
+    assert p.get("max_event_latency_s") == expected
+    assert p.get("heading_slack_per_m") == (None if expected is None else 0.1)
+
+
+@pytest.mark.parametrize(
     ("ratio", "source", "match"),
     [
         ((0.75, 2.0), "camera", "0 < min < 1 < max < 2"),
@@ -1630,6 +1660,8 @@ def test_profile_prototype_builds_the_whole_learned_stack(monkeypatch, tmp_path)
     for k, v in planner.items():
         assert q[k] == v, k
     assert p["length_ratio_min"] == 0.75 and p["length_ratio_max"] == 1.5
+    assert p["heading_slack_per_m"] == 0.1  # a long lap may carry more steering offset
+    assert p["max_event_latency_s"] == 10.0  # the window rule reports a quarter lap late
     # nothing on the command path changed
     assert not any("/drive" in str(getattr(a, "_Node__remappings", "")) for a in actions)
 

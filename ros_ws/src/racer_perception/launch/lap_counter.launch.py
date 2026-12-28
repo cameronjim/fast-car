@@ -61,6 +61,12 @@ ARGUMENTS = {
     ),
     "window_floor": ("0.7", "With driving_reference: lowest window peak that counts (P5).", float),
     "peak_fall": ("0.15", "With driving_reference: fall after a window peak (P5).", float),
+    "start_stretch": (
+        "false",
+        "With driving_reference: lap 1 also counts when the first metres of driving are seen again.",
+        bool,
+    ),
+    "stretch_threshold": ("0.6", "With start_stretch: mean similarity that counts.", float),
     "descriptor_bundle": (
         "",
         (

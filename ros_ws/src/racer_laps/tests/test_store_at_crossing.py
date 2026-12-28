@@ -14,6 +14,7 @@ import math
 import numpy as np
 import pytest
 from external_support import LAP_M, EngineRig
+from racer_laps.external_gate import HISTORY_S, ExternalConfig
 from racer_laps.station_set import (
     MIN_COVERAGE,
     REASON_LOW_COVERAGE,
@@ -109,3 +110,47 @@ def test_the_engine_applies_the_launch_patch_to_lap_1_only() -> None:
     rig.event(t_cross, 1, latency_s=LATE_S)
     bound = rig.mem.station_set.v_bound(0.05, 2, 0.0)
     assert bound >= 0.99  # lap 1's start speed (0.6) is not the profile at the line
+
+
+#: The track of 2026-12-27: 19.8 m, 26.5 s a lap, window rule events 6.4 to 6.7 s late.
+LONG_LAP_M, LONG_SPEED = 19.8, 0.75
+
+
+def _long_track(latency_s: float, max_event_latency_s: float, laps: int = 8) -> EngineRig:
+    rig = EngineRig(
+        lap_m=LONG_LAP_M,
+        speed=LONG_SPEED,
+        mode="v1",
+        ext=ExternalConfig(
+            max_event_latency_s=max_event_latency_s, length_ratio_min=0.75, length_ratio_max=1.5
+        ),
+    )
+    for i in range(laps):
+        rig.event(LONG_LAP_M / LONG_SPEED * (i + 1), i + 1, latency_s=latency_s)
+    return rig
+
+
+def test_the_registered_latency_rejects_every_window_rule_lap_of_a_20_m_track() -> None:
+    rig = _long_track(6.6, ExternalConfig().max_event_latency_s)
+    assert rig.results == []
+    status = rig.mem.status()
+    assert status["rejected_events"]["latency"] == 8 and status["laps_stored"] == 0
+
+
+@pytest.mark.parametrize("latency_s", [6.4, 6.72, 9.0])
+def test_a_10_s_latency_stores_every_lap_of_a_20_m_track_and_the_cap_rises(
+    latency_s: float,
+) -> None:
+    rig = _long_track(latency_s, 10.0)
+    assert len(rig.results) == 8 and all(r.clean and r.stored for r in rig.results)
+    assert all(r.coverage >= 0.98 for r in rig.results[1:])
+    assert all(r.length_m == pytest.approx(LONG_LAP_M, abs=0.02) for r in rig.results)
+    status = rig.mem.status()
+    assert status["rejected_events"]["latency"] == 0 and status["laps_stored"] == 8
+    assert max(rig.caps[-50:]) > rig.caps[0]  # the point of it: the car may go faster
+
+
+def test_the_raised_latency_stays_inside_the_odometry_history() -> None:
+    assert 10.0 < HISTORY_S
+    rig = _long_track(10.5, 10.0, laps=3)
+    assert rig.results == [] and rig.mem.status()["rejected_events"]["latency"] == 3
